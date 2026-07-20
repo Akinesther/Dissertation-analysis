@@ -1,0 +1,726 @@
+---
+title: "Physical Behaviour and Incident Dementia: an EPIC-Norfolk Analysis"
+subtitle: "Exploratory analysis: file 1/3"
+author: "Epidemiology7335"
+date: "2026-07-19"
+output:
+  html_document:
+    theme: spacelab
+    code_download: true
+    code_folding: show
+    toc: true
+    toc_float: true
+  pdf_document:
+    toc: true
+---
+```{r}
+
+knitr::opts_chunk$set(
+	echo = TRUE,
+	cache = TRUE,
+	results = "hide",
+	warning = FALSE,
+	message = FALSE
+)
+```
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+	echo = TRUE,
+	cache = TRUE,
+	results = "hide"
+)
+if("librarian" %in% installed.packages()==FALSE) install.packages(c("librarian"))
+librarian::shelf(
+      knitr, prettydoc, dplyr, readr, gtsummary, tidyr, 
+      naniar, mice, ggplot2, survival, flexsurv, 
+      powerSurvEpi, psych, mosaic, ranger, 
+      gt, mice, car, broom)
+```
+
+## Epic-Norfolk analysis code: Physical Behaviour and Dementia
+
+### Exploration of data sets
+
+Load exposure and outcome data sets
+
+```{r Exposure data set}
+Exp.and.Covs <- read_csv("ENDR041_2023_data20231201.csv")
+colnames(Exp.and.Covs)
+str(Exp.and.Covs)
+```
+
+`'Exp.and.Covs' contains accelerometer and covariate data`
+
+```{r Outcomes data set}
+Outcomes <- read_csv("ENDR041_2023_ADD1_data20250917.csv")
+str(Outcomes)
+```
+
+`'Outcomes' includes disease outcomes until end of follow up: 31/03/24. There are four broad dementia outcomes: AD, VaD, Mixed and other`
+
+Inspect exposure data set
+
+```{r Check valid exposure data}
+# Checking missing values for exposure variables (valid accelerometer wear time) at baseline (3HC)
+# Number of individuals with 3 or more days of valid wear time at baseline (3HC)
+Exp.and.Covs |> filter(VALID_DAYS_BOUTS_HC3 >= 3)|> summarise (Valid_Accelerometer_Data = n_distinct(RELEASEID))
+
+# Number of individuals with 3 or more days of valid wear time at baseline (3HC) and follow up (4HC)
+Exp.and.Covs |> filter(VALID_DAYS_BOUTS_HC3 >= 3 & VALID_DAYS_BOUTS_HC4 >= 3) |> summarise(Valid_Accelerometer_Data_3_4HC = n_distinct(RELEASEID))
+```
+
+`N = 3672 valid HC3 exposure and N = 1557 valid HC4 exposure`
+
+Group participants by exposure data validity
+
+```{r Exposure validity groups}
+
+# Column grouping individuals with valid and invalid wear time at HC3
+Exp.and.Covs$VALID_EXP_HC3 <- ifelse(Exp.and.Covs$VALID_DAYS_BOUTS_HC3 >= 3, 1,0)
+xtabs(~ VALID_EXP_HC3, Exp.and.Covs)
+
+Exp.and.Covs$VALID_EXP_HC3_FACT <- factor(Exp.and.Covs$VALID_EXP_HC3, levels = c(1, 0), labels = c("Valid", "Invalid"))
+xtabs(~ VALID_EXP_HC3_FACT, Exp.and.Covs)
+
+# Column grouping individuals with valid and invalid wear time at HC3 and HC4
+Exp.and.Covs$VALID_EXP_HC3_HC4 <- ifelse(Exp.and.Covs$VALID_DAYS_BOUTS_HC3 >= 3 & Exp.and.Covs$VALID_DAYS_BOUTS_HC4 >= 3, 1,0)
+xtabs(~ VALID_EXP_HC3_HC4, Exp.and.Covs) 
+
+Exp.and.Covs$VALID_EXP_HC3_HC4_FACT <- factor(Exp.and.Covs$VALID_EXP_HC3_HC4, levels = c(1, 0), labels = c("Valid", "Invalid"))
+xtabs(~ VALID_EXP_HC3_HC4_FACT, Exp.and.Covs)
+```
+
+Rename dementia columns in exposure data set to not confuse with columns from outcomes data set
+
+```{r Renaming outcome columns from exposure data set}
+#new name = "old name"
+Lookup <- c(DEMENTIA.2023 = "DEMENTIA", INC_VASC_DEM.2023 = "INC_VASCULAR_DEMENTIA", INC_VASC_DEM_DATE_Y10.2023  = "INC_VASCULAR_DEMENTIA_DATE_Y10", INC_OTH_DEM.2023 = "INC_DEMENTIA_OTH", INC_OTH_DEM_DATE_Y10.2023 =  "INC_DEMENTIA_OTH_DATE_Y10TH", EOF_Y10TH.2023 = "EOF_Y10TH")
+Exp.and.Covs <- rename(Exp.and.Covs, all_of(Lookup))
+```
+
+Inspect outcomes data set
+
+```{r Incident cases}
+# Number of unique participants with any dementia
+Outcomes |> filter(if_any(c(INC_DEMENTIA_AD, INC_DEMENTIA_VASCULAR, INC_DEMENTIA_OTH,INC_DEMENTIA_ALL), ~ .x==1)) |> summarise (Unique_Dementia_Cases = n_distinct(RELEASEID))
+
+# Number of participants with missing outcome
+Outcomes |> filter(if_any(c(INC_DEMENTIA_AD, INC_DEMENTIA_VASCULAR, INC_DEMENTIA_OTH,INC_DEMENTIA_ALL), is.na)) |> summarise (Completely_Missing_Outcomes = n_distinct(RELEASEID))
+```
+
+Merge exposure and outcome data sets and make factor variables
+
+```{r Merged data sets}
+# Merging datasets, 'Merged' contains both exposure, covariate and outcomes data
+Merged <- Exp.and.Covs |> left_join(Outcomes, by = "RELEASEID")
+dim(Merged)# 7577 rows x 134 columns
+
+# Turning categorical variables into factors in merged dataset
+# 1. Sex
+Merged$FEMALE <- ifelse(Merged$SEX == 2, 1, 0) # 1 = Female, 0 = Male
+Merged <- Merged |> mutate(SEX = factor(SEX,
+                                                   levels = c(1, 0),
+                                                   labels = c("F", "M")))
+# 2. Age, continuous variable 
+
+# 3. Ethnicity HC1
+Merged <- Merged |> mutate(ETHNIC = factor(ETHNIC,
+                                                   levels = c(1, 3, 4, 7, 8),
+                                                   labels = c("White", "Black other", "Indian", "Chinese", "Other")))
+
+# 4. Education HC1
+Merged <- Merged |> mutate(EDLEVEL09 = factor(EDLEVEL09,
+                                                      levels = c(0, 1, 2, 3),
+                                                      labels = c("No qualifications", "O-level", "A-level", "Degree" )))
+
+# 5. Retirement status
+Merged$RETIRED3 <- ifelse(Merged$RETIRED3 == 1, 1, 0) # 1 = YES, 0 = NO
+Merged <- Merged |> mutate(RETIRED3 = factor(RETIRED3,
+                                                     levels = c(1, 0),
+                                                     labels = c("Yes", "No")))
+# 6. Place of residence
+Merged <- Merged |> mutate(URBANRURALSTATUS = factor(URBANRURALSTATUS,
+                                                             levels = c(1, 2, 3, 4),
+                                                             labels = c("Urban", "Town and fringe area", "Village", "Isolated dwelling")))
+
+# 7. Smoking status HC3
+Merged <- Merged |> mutate(CIGSTAT3 = factor(CIGSTAT3,
+                                                     levels = c(1, 2, 3),
+                                                     labels = c("Current", "Former", "Never")))
+
+# 8. Alcohol consumption, continuous
+
+# 9. Marital status
+Merged <- Merged |> mutate(MARITAL_STATUS3 = factor(MARITAL_STATUS3,
+                                                            levels = c(1, 2, 3, 4, 5),
+                                                            labels = c("Single", "Married", "Widowed", "Separated", "Divorced")))
+
+# 10. BMI  HC3
+class(Merged$ALT_BMI_HC3)
+Merged <- Merged |> mutate(
+  ALT_BMI_HC3_CAT = case_when(ALT_BMI_HC3 < 18.5 ~ 1,
+                              ALT_BMI_HC3 >= 18.5 & ALT_BMI_HC3 < 25.0 ~ 2,
+                              ALT_BMI_HC3 >= 25.0 & ALT_BMI_HC3 < 30.0 ~ 3,
+                              ALT_BMI_HC3 >= 30 ~ 4,
+                              TRUE ~ NA_real_)) |> 
+  mutate(ALT_BMI_HC3_CAT = factor(ALT_BMI_HC3_CAT,
+                                  levels = c(1, 2, 3, 4),
+                                  labels = c("Underweight", "Normal", "Overweight", "Obese")))
+
+# 11. Blood pressure HC2
+Merged$BP2 <- ifelse(Merged$BP2 == 1, 1, 0)
+Merged <- Merged |> mutate(BP2 = factor(BP2,
+                                                levels = c(1, 0),
+                                                labels = c("Yes", "No")))
+
+# 12. Hearing HC3
+class(Merged$HEARING_FU4)
+table(Merged$HEARING_FU4, useNA = "always")
+
+Merged <- Merged |> replace_with_na( # changing -9, -7, -4 codes into NAs
+  replace = list(HEARING_FU4 = c(-9, -7, -4)))
+table(Merged$HEARING_FU4, useNA = "always")
+
+Merged$HEARING_FU4 <- ifelse(is.na(Merged$HEARING_FU4), NA, 
+                             ifelse(Merged$HEARING_FU4 == 1, 1, 0)) # 1 = YES, 0 = NO
+
+Merged <- Merged |> mutate(HEARING_FU4 = factor(HEARING_FU4,
+                                                        levels = c(1, 0),
+                                                        labels = c("Yes", "No")))
+
+table(Merged$HEARING_FU4, useNA = "always")
+
+# 13. History of cancer HC3
+Merged$CA3 <- ifelse(Merged$CA3 == 1, 1, 0)
+Merged <- Merged |> mutate(CA3 = factor(CA3,
+                                        levels = c(1, 0),
+                                        labels = c("Yes", "No")))
+
+# 14. History of diabetes HC3
+Merged$DM3 <- ifelse(Merged$DM3 == 1, 1, 0)
+Merged <- Merged |> mutate(DM3 = factor(DM3,
+                                        levels = c(1,0),
+                                        labels = c("Yes", "No")))
+
+# 15. History of myocardial infarction HC3
+Merged$MI3 <- ifelse(Merged$MI3 == 1, 1, 0)
+Merged <- Merged |> mutate(MI3 = factor(MI3,
+                                        levels = c(1,0),
+                                        labels = c("Yes", "No")))
+
+# 16. History CVA (cerebrovascular disease - stroke) HC3
+Merged$CVA3 <- ifelse(Merged$CVA3 == 1, 1, 0)
+Merged <- Merged |> mutate(CVA3 = factor(CVA3,
+                                         levels = c(1,0),
+                                         labels = c("Yes", "No")))
+
+# 17. Incident dementia
+Merged <- Merged |> mutate(INC_DEMENTIA_ALL = factor(INC_DEMENTIA_ALL,
+                                                     levels = c(1, 0),
+                                                     labels = c("Dementia", "No dementia")))
+xtabs(~ INC_DEMENTIA_ALL, Merged)
+
+
+# Making sure valid wear time group is in the first column
+Merged <- Merged |> mutate(VALID_EXP_HC3 = factor(VALID_EXP_HC3, 
+                                                  levels = c(1,0),
+                                                  labels = c("Adequate wear time", "Inadequate wear time")))
+```
+
+Unique incident dementia cases
+
+```{r}
+# How many participants with valid exposure at HC3 had incident dementia
+colnames(Merged)
+xtabs(~ INC_DEMENTIA_ALL + VALID_EXP_HC3_FACT, Merged)
+
+# How many people with valid exposure at HC3 and valid exposure at HC4 had incident dementia?
+xtabs(~ INC_DEMENTIA_ALL + VALID_EXP_HC3_HC4_FACT, Merged)
+```
+
+### Exploring missing data
+
+Investigating participant characteristics by exposure validity
+
+```{r Characteristics by exposure validity}
+
+# Need full dataset with those invited to wear accelerometer (0/1), so must omit those with NAs.
+HC3invited <- Merged |> drop_na(VALID_EXP_HC3)
+dim(HC3invited)# 3727 x 134, confirmed 3727 participants were invited
+
+# Recoding covariates and defining categorical variables as factors for table
+
+# Highest educational qualification column
+HC3invited$EDLEVELBI <- as.integer(HC3invited$EDLEVEL09 %in% c("A-level", "Degree"))
+
+# Urban resident column
+HC3invited$URBANSTATUSBI = ifelse(HC3invited$URBANRURALSTATUS == "Urban", 1, 0)
+
+# Marital status column
+HC3invited$MARITAL_STATUSBI = ifelse(HC3invited$MARITAL_STATUS3 == "Married", 1,0)
+
+# Covariates to compare   
+All_cov <- c( "FEMALE", 
+              "DOC_AGE_HC3", 
+              "EDLEVELBI",
+              "RETIRED3",
+              "MARITAL_STATUSBI",
+              "URBANSTATUSBI",
+              "CIGSTAT3",
+              "BP2", 
+              "UNITNOW3", 
+              "ALT_BMI_HC3_CAT",
+              "HEARING_FU4", 
+              "CA3", 
+              "DM3",
+              "MI3",
+              "CVA3")
+
+# Covariate column names
+
+Cov_labels <- list(FEMALE = "Female", 
+                   DOC_AGE_HC3 = "Age, yr", 
+                   EDLEVELBI = "A level or higher",
+                   RETIRED3 = "Retired",
+                   MARITAL_STATUSBI = "Married",
+                   URBANSTATUSBI = "Urban residence",
+                   CIGSTAT3 = "Smoking status",
+                   BP2 = "Hypertension at HC2",
+                   UNITNOW3 = "Alcohol consumption (units/week)", 
+                   ALT_BMI_HC3_CAT = "BMI category",
+                   HEARING_FU4 = "Hearing problem", 
+                   CA3 = "History of cancer", 
+                   DM3 = "History of diabetes", 
+                   MI3 = "History of myocardial infarction", 
+                   CVA3 = "History of stroke")
+```
+
+Table for those with adequate vs inadequate wear time HC3
+
+```{r}
+Table1 <- tbl_summary(HC3invited,
+                    include = All_cov,
+                    by = VALID_EXP_HC3,
+                 missing = "no",
+                     statistic = list(all_continuous() ~ "{mean}, ({sd})"),
+                     label = Cov_labels) |> add_p() |>
+                     bold_p(t = 0.05) |>
+ modify_caption("**Participant Characteristics by Exposure Data Validity (Baseline**") |>
+ as_gt() |>
+ tab_options(table.font.size = pct(80))
+print(Table1)
+```
+
+New data set for participants W/ valid HC3 exposure
+
+```{r Valid exposure HC3}
+Valid.exp.HC3 <- HC3invited |> filter(VALID_EXP_HC3 == "Adequate wear time") # 27 missing values
+xtabs(~ VALID_EXP_HC3, Valid.exp.HC3)
+dim(Valid.exp.HC3)
+```
+
+New data set for participants w/ valid HC3 and HC4 exposure
+
+```{r Valid exposure HC3 and HC4}
+Valid.exp.3.4 <- Merged |> filter(VALID_EXP_HC3_HC4 == 1)
+dim(Valid.exp.3.4)
+```
+
+Column for follow up status
+
+```{r Follow up status}
+Valid.exp.HC3 <- Valid.exp.HC3 |> mutate(FOLLOWUPSTATUS = case_when(is.na(VALID_EXP_HC3_HC4_FACT) ~ "Not followed up",
+                                                                            VALID_EXP_HC3_HC4_FACT == "Valid" ~  "Followed up", 
+                                                                            VALID_EXP_HC3_HC4_FACT == "Invalid" ~ "Followed up")) |> 
+  mutate(FOLLOWUPSTATUS = factor(FOLLOWUPSTATUS, levels = c("Followed up", "Not followed up")))
+
+table(Valid.exp.HC3$VALID_EXP_HC3_HC4, useNA = "always")
+xtabs(~ FOLLOWUPSTATUS, Valid.exp.HC3) 
+xtabs(~ INC_DEMENTIA_ALL, Valid.exp.HC3)
+```
+
+Table for those w/ or w/out follow-up
+
+```{r Loss-to-follow-up table comparison}
+Table2 <- tbl_summary(Valid.exp.HC3,
+                         include = All_cov,
+                          by = FOLLOWUPSTATUS,
+                       missing = "no",
+                           statistic = list(all_continuous() ~ "{mean}, ({sd})"),
+                           label = Cov_labels) |> add_p()|> bold_p(t = 0.05) |>
+                          modify_caption("**Participant Characteristics by Follow-up Status**") |>
+                           as_gt() |> tab_options(table.font.size = pct(80))
+print(Table2)
+```
+
+```{r Alcohol consumption}
+# Double checking alcohol consumption as table makes it seem like it's the same for both groups
+describe(Valid.exp.HC3$UNITNOW3[Valid.exp.HC3$FOLLOWUPSTATUS == "Followed up"], na.rm = TRUE)
+describe(Valid.exp.HC3$UNITNOW3[Valid.exp.HC3$FOLLOWUPSTATUS == "Not followed up"], na.rm = TRUE)
+```
+
+Table for those with adequate vs inadequate wear time HC4
+
+```{r Exposure validity HC4}
+AllHC4 <- Valid.exp.HC3 |> filter(!is.na(VALID_EXP_HC3_HC4_FACT))
+dim(AllHC4) #1568 x 138
+
+AllHC4 <- AllHC4 |> mutate(VALID_EXP_HC3_HC4_FACT = factor(VALID_EXP_HC3_HC4_FACT,
+                                                                                 levels = c("Valid", "Invalid"),
+                                                                                 labels = c("Adequate wear time", "Inadequate wear time")))
+# Table3 <- tbl_summary(AllHC4,
+#                     include = All_cov,
+#                    by = VALID_EXP_HC3_HC4_FACT,
+#                     missing = "no",
+#                     statistic = list(all_continuous() ~ "{mean}, ({sd})"),
+#                      label = Cov_labels) |> add_p() |> bold_p(t = 0.05) |> 
+#  modify_caption("**Participant Characteristics by Exposure Data Validity (Follow-Up)**") |>
+#  as_gt() |> tab_options(table.font.size = pct(80))
+# print(Table3)
+```
+
+Tables of missing covariates for those with valid wear time at HC3
+
+```{r Missing covariates HC3}
+Missing_cov <- c(
+              "ETHNIC", 
+              "URBANRURALSTATUS",
+              "BP2", 
+              "UNITNOW3", 
+              "RETIRED3",
+              "HEARING_FU4", 
+              "MARITAL_STATUS3", 
+              "CIGSTAT3", 
+              "ALT_BMI_HC3_CAT", 
+              "EDLEVEL09")
+
+# Covariate column names
+
+Missing_cov_labels <- list(
+                   ETHNIC = "Ethnicity",
+                   URBANRURALSTATUS = "Place of residence",
+                   BP2 = "Hypertension at HC2",
+                   UNITNOW3 = "Alcohol consumption (units/week)", 
+                   RETIRED3 = "Retired",
+                   HEARING_FU4 = "Hearing problem", 
+                   MARITAL_STATUS3 = "Marital status",
+                   CIGSTAT3 = "Smoking status",
+                   ALT_BMI_HC3_CAT = "BMI category", 
+                   EDLEVEL09 = "Highest educational qualification")
+
+MissingCovs.HC3 <- Valid.exp.HC3 |> mutate(across(all_of(Missing_cov),
+                                                  ~ if_else(is.na(.x), "Missing", "Recorded"))) |> #.x inserts column name from All_cov
+  mutate(across(all_of(Missing_cov),
+                ~ factor(.x, levels = c("Missing", "Recorded"))))
+
+Table4 <-  tbl_summary(MissingCovs.HC3,
+                               include = Missing_cov,
+                              type = list(all_of(Missing_cov) ~ "dichotomous"),
+                              value = list(all_of(Missing_cov) ~ "Missing"),
+                              missing = "ifany",
+                              label = Missing_cov_labels,
+                            percent = "column") |> modify_caption("**Missing Covariate data (Baseline)**") |>
+                              as_gt() |>
+ tab_options(table.font.size = pct(80))
+print(Table4)
+
+# BY DEMENTIA OUTCOME
+
+Table5 <- tbl_summary(MissingCovs.HC3,
+     include = Missing_cov,
+         type = list(all_of(Missing_cov) ~ "dichotomous"),
+      value = list(all_of(Missing_cov) ~ "Missing"),
+      by = INC_DEMENTIA_ALL,
+      missing = "ifany",
+     label = Missing_cov_labels,
+     percent = "column") |> modify_caption("**Missing Covariate data by Dementia Outcome Status (Baseline)**") |>
+ add_p() |> bold_p(t = 0.05) |>
+ as_gt() |> tab_options(table.font.size = pct(80))
+print(Table5)
+```
+
+Tables of covariate missingness for those with valid wear time at HC4
+
+```{r Missing covariates HC4}
+
+MissingCovs.HC4 <- Valid.exp.3.4 |> mutate(across(all_of(Missing_cov),
+                                                  ~ if_else(is.na(.x), "Missing", "Recorded"))) |> #.x inserts column name from All_cov
+  mutate(across(all_of(Missing_cov),
+                ~ factor(.x, levels = c("Missing", "Recorded"))))
+
+Table6 <- tbl_summary(MissingCovs.HC4,
+                                 include = Missing_cov,
+                                 type = list(all_of(Missing_cov) ~ "dichotomous"),
+                                  value = list(all_of(Missing_cov) ~ "Missing"),
+                                missing = "ifany",
+                                label = Missing_cov_labels,
+                                  percent = "column") |> modify_caption("**Missing Covariate data (Follow-up)**") |>
+ as_gt() |> tab_options(table.font.size = pct(80))
+print(Table6)
+
+# BY DEMENTIA OUTCOME
+
+Table7 <- tbl_summary(MissingCovs.HC4,
+               include = Missing_cov,
+                type = list(all_of(Missing_cov) ~ "dichotomous"),
+                      value = list(all_of(Missing_cov) ~ "Missing"),
+                   by = INC_DEMENTIA_ALL,
+                    missing = "ifany",
+            label = Missing_cov_labels,
+          percent = "column") |> modify_caption("**Missing Covariate data by Dementia Outcome Status (Follow-up)**") |> add_p() |> bold_p(t = 0.05) |>
+ as_gt() |> tab_options(table.font.size = pct(80))
+print(Table7)
+```
+
+#### UpSet plots
+
+HC3 UpSet plots: all participants; dementia cases; non-cases
+
+```{r Covariate UpSet plots HC3}
+Valid.exp.HC3 |> select(all_of(Missing_cov)) |> gg_miss_upset(nsets = 21) 
+
+Dementia3 <- Valid.exp.HC3 |> filter(INC_DEMENTIA_ALL == "Dementia") 
+Dementia3 |> select(all_of(Missing_cov)) |> gg_miss_upset(nsets = 21)
+
+Nodementia3 <- Valid.exp.HC3 |> filter(INC_DEMENTIA_ALL == "No dementia") 
+Nodementia3 |> select(all_of(Missing_cov)) |> gg_miss_upset(nsets = 21)
+```
+
+Table of covariate missingness for all HC3 participants
+
+```{r Missingness proportions HC3}
+missing_summary <- Valid.exp.HC3 |>
+  select(INC_DEMENTIA_ALL, all_of(Missing_cov)) |>
+  pivot_longer(cols = all_of(Missing_cov), 
+               names_to = "variable", 
+               values_to = "value",
+               values_transform = list(value = as.character))|>
+  group_by(INC_DEMENTIA_ALL) |>
+  summarise(
+    total_cells = n(),
+    missing_cells = sum(is.na(value)),
+    prop_missing = missing_cells / total_cells,
+    pct_missing = prop_missing * 100)
+print(missing_summary)
+```
+
+HC4 UpSet plots: all participants; dementia cases; non-cases
+
+```{r Covariate UpSet plots HC4}
+Valid.exp.3.4 |> select(all_of(Missing_cov)) |> gg_miss_upset(nsets = 21) # ALL adequate wear time: with and without dementia (HC4)
+
+Dementia4 <- Valid.exp.3.4 |> filter(INC_DEMENTIA_ALL == "Dementia") # dataset with participants who got dementia exclusively 
+Dementia4 |> select(all_of(Missing_cov)) |> gg_miss_upset(nsets = 21)
+
+Nodementia4 <- Valid.exp.3.4 |> filter(INC_DEMENTIA_ALL == "No dementia") # dataset with participants without dementia
+Nodementia4 |> select(all_of(Missing_cov)) |> gg_miss_upset(nsets = 21)
+```
+
+Table of covariate missingness for all HC4 participants by dementia
+
+```{r Proportion of covariate missingness HC4}
+missing_summary4 <- Valid.exp.3.4 |>
+  select(INC_DEMENTIA_ALL, all_of(Missing_cov)) |>
+  pivot_longer(cols = all_of(Missing_cov), 
+               names_to = "variable", 
+               values_to = "value",
+               values_transform = list(value = as.character))|>
+  group_by(INC_DEMENTIA_ALL) |>
+  
+  summarise(
+    total_cells = n(),
+    missing_cells = sum(is.na(value)),
+    prop_missing = missing_cells / total_cells,
+    pct_missing = prop_missing * 100)
+
+print(missing_summary4)
+```
+
+Data set for exposures, covariates of interests, and outcome: HC3
+
+```{r HC3 analysis data set}
+# Recoding dementia levels in new variable 'INC_DEMENTIA_ALL_NUM'
+Valid.exp.HC3 <- Valid.exp.HC3 |> mutate(INC_DEMENTIA_ALL_NUM = recode_values(INC_DEMENTIA_ALL,
+                                                                              "Dementia" ~ 1,
+                                                                              "No dementia" ~ 0))
+Valid.exp.HC3 <- Valid.exp.HC3|> mutate(INC_DEMENTIA_ALL_DATE_Y10TH = replace_na(INC_DEMENTIA_ALL_DATE_Y10TH, 0)) 
+
+
+FinalHC3 <- Valid.exp.HC3 |> drop_na(ETHNIC,
+                                     EDLEVEL09, 
+                                     RETIRED3, 
+                                     URBANRURALSTATUS, 
+                                     MARITAL_STATUS3, 
+                                     ALT_BMI_HC3, 
+                                     BP2,
+                                     HEARING_FU4,
+                                     UNITNOW3,
+                                     CA3,
+                                     DM3,
+                                     MI3,
+                                     CVA3,
+                                     TOTAL_CUM_BT_MVPA_2020_HC3) # for some reason some participants have NA values for this MVPA bout cut-off point
+
+# Follow-up column for Baseline dataset
+#CHANGING EOF_Y10TH COLUMN (END OF FOLLOW-UP) TO REFLECT FOLLOW-UP FOR PS WITH INCIDENT DEMENTIA OR UNKNOWN FOLLOW-UP: 
+# For those with dementia, change EOF_Y10TH to incident dementia date, 
+
+FinalHC3 <- FinalHC3 |> mutate(EOF_Y10TH = if_else(INC_DEMENTIA_ALL_NUM == 1, #condition
+                                                   INC_DEMENTIA_ALL_DATE_Y10TH, # if yes
+                                                   EOF_Y10TH)) # otherwise
+
+# For those with null EOF, assume follow-up years as halfway between survey and study completion  
+FinalHC3 <- FinalHC3 |> mutate(HC3_FOLLOW_UP = if_else(EOF_Y10TH == 0, # condition
+                                                       (2024.2 - DOC_HC3)/ 2, # if yes
+                                                       (EOF_Y10TH - DOC_HC3))) # otherwise
+
+xtabs(~ DOC_HC3, FinalHC3 == 0)
+
+#Checking no ps have negative follow-up
+xtabs(~ INC_DEMENTIA_ALL_NUM + I(HC3_FOLLOW_UP <= 0.0), FinalHC3)
+FinalHC3 <- FinalHC3 |> filter (HC3_FOLLOW_UP > 0) # removing nine people with negative follow-up - withdrawn consent
+dim(FinalHC3)
+print(missing_summary4)
+```
+
+Table of baseline characteristics for HC3 participants
+
+```{R Baseline characteristics HC3}
+Table9 <- tbl_summary(
+ FinalHC3,
+ include = All_cov,
+ missing = "ifany",
+ statistic = list(all_continuous() ~ "{mean}, ({sd})"),
+ label = Cov_labels
+) |> modify_header(label = "**Baseline Participant Characteristics**") |> as_gt() |>
+ tab_options(table.font.size = pct(80),
+             table.width = pct(60))
+print(Table9)
+```
+
+Table of baseline characteristics for HC3 participants by outcome status
+
+```{R Baseline characteristics dementia outcome}
+Table10 <- tbl_summary(FinalHC3,
+                       include = All_cov,
+                       by = INC_DEMENTIA_ALL,
+                       missing = "ifany",
+                       statistic = list(all_continuous() ~ "{mean}, ({sd})"),
+                       label = Cov_labels)|> add_p()|> bold_p(t = 0.05) |>
+ modify_caption("**Baseline Participant Characteristics by Dementia Outcome Status**") |>
+ as_gt() |> tab_options(table.font.size = pct(80))
+print(Table10)
+
+xtabs(~ VALID_DAYS_BOUTS_HC3, FinalHC3)
+1988/2320*100
+7/2320*100
+```
+
+###Baseline analysis data set
+
+```{R HC3 data set preparation}
+# Merging separate disease columns into one
+Disease_cols <- c("CA3", "DM3", "MI3", "CVA3")
+
+FinalHC3 <- FinalHC3 |> mutate(PREV_DISEASE = case_when(
+    if_any(all_of(Disease_cols), ~ .x == "Yes") ~ 1,
+    if_all(all_of(Disease_cols), is.na) ~ NA_real_,
+TRUE ~ 0))
+
+FinalHC3$PREV_DISEASE <- ifelse(FinalHC3$PREV_DISEASE == 1, 1, 0)
+FinalHC3 <- FinalHC3 |> mutate(PREV_DISEASE = factor(PREV_DISEASE,
+                                         levels = c(1,0),
+                                         labels = c("Yes", "No")))
+
+FinalHC3 <- FinalHC3 |> mutate(across(c(HEARING_FU4, PREV_DISEASE), as.factor))
+
+table(FinalHC3$PREV_DISEASE, useNA = "always") 
+
+# Selecting exposure physical behaviour variables
+Exposure_var3 <- c("CPM_BOUTS_HC3", 
+                   "TOTAL_COUNTS_BOUTS_HC3",
+                   "TOTAL_CUM_BT_MVPA_809_HC3",
+                   "TOTAL_CUM_BT_MVPA_2020_HC3",
+                   "TOTAL_CUM_BT_LPA_100_809_HC3",
+                   "TOTAL_CUM_BT_LPA_100_20_HC3",
+                   "TOTAL_CUM_BT_SED_100_HC3",
+                   "TOT_BOUT_MT30_SED_100_HC3",
+                   "TOTALWEAR_BOUTS_HC3",
+                   "VALID_DAYS_BOUTS_HC3",
+                   "OVERCOMPLY_DAYS_HC3")
+
+Imputed_cov_2 <- c("FEMALE", 
+                   "DOC_AGE_HC3", 
+                   "EDLEVEL09",
+                   "RETIRED3",
+                   "URBANRURALSTATUS", 
+                   "CIGSTAT3", 
+                   "UNITNOW3", 
+                   "MARITAL_STATUS3", 
+                   "ALT_BMI_HC3", 
+                   "BP2", 
+                   "HEARING_FU4",
+                   "CA3",
+                   "DM3",
+                   "MI3",
+                   "CVA3",  
+                   "PREV_DISEASE")
+
+
+
+FinalHC3 <- FinalHC3 |> select( # Creating dataset with variables of interest and outcome for baseline (HC3)
+  all_of(Exposure_var3), 
+  all_of(Imputed_cov_2),
+  RELEASEID,
+  INC_DEMENTIA_ALL_NUM,
+  INC_DEMENTIA_ALL, 
+  INC_DEMENTIA_ALL_DATE_Y10TH, 
+  INC_DEMENTIA_VASCULAR,
+  INC_DEMENTIA_OTH,
+  INC_DEMENTIA_AD,
+  EOF_Y10TH,
+  DOC_HC3
+)
+
+# Follow-up column
+FinalHC3 <- FinalHC3 |> mutate(EOF_Y10TH = if_else(INC_DEMENTIA_ALL_NUM == 1, #condition
+                                                   INC_DEMENTIA_ALL_DATE_Y10TH, # if yes
+                                                   EOF_Y10TH)) # otherwise
+
+# For those with null EOF, assume follow-up years as halfway between survey and study completion  
+FinalHC3 <- FinalHC3 |> mutate(HC3_FOLLOW_UP = if_else(EOF_Y10TH == 0, # condition
+                                                       (2024.2 - DOC_HC3)/ 2, # if yes
+                                                       (EOF_Y10TH - DOC_HC3))) # otherwise
+
+# Checking individual physical variable columns sum up to total wear column
+FinalHC3 <- FinalHC3 |> mutate(TOTAL_ACTIVITY_HC3 = (TOTAL_CUM_BT_MVPA_809_HC3 + 
+                                                       TOTAL_CUM_BT_LPA_100_809_HC3 +
+                                                       TOTAL_CUM_BT_SED_100_HC3))
+
+favstats(FinalHC3$TOTAL_ACTIVITY_HC3)
+favstats(FinalHC3$TOTALWEAR_BOUTS_HC3) # identical
+
+# Adding TPA column: counts/totalweartime 
+FinalHC3 <- FinalHC3 |> mutate(TPA = TOTAL_COUNTS_BOUTS_HC3/ TOTALWEAR_BOUTS_HC3)
+
+# Adding MVPA column: total cpm > 809/ valid days (minutes/ day)
+FinalHC3 <- FinalHC3 |> mutate(MVPA =(TOTAL_CUM_BT_MVPA_809_HC3)/ VALID_DAYS_BOUTS_HC3)
+describe(FinalHC3$MVPA)
+
+# Adding LPA column: total cpm 100 - 808/ valid days (minutes/day)
+FinalHC3 <- FinalHC3 |> mutate(LPA = TOTAL_CUM_BT_LPA_100_809_HC3/ VALID_DAYS_BOUTS_HC3)
+describe(FinalHC3$LPA)
+
+# Adding sedentary time column: total cpm < 100/ valid days (minutes/day)
+FinalHC3 <- FinalHC3 |> mutate(ST = TOTAL_CUM_BT_SED_100_HC3/ VALID_DAYS_BOUTS_HC3)
+describe(FinalHC3$ST)
+
+# Adding sedentary bouts column
+FinalHC3 <- FinalHC3 |> mutate(SEDBOUT = TOT_BOUT_MT30_SED_100_HC3/ VALID_DAYS_BOUTS_HC3)
+
+#Adding columns for daily ten minute bouts of physical behaviour
+FinalHC3 <- FinalHC3 |> mutate(MVPA_10min = MVPA/10)
+FinalHC3 <- FinalHC3 |> mutate(LPA_10min = LPA/10)
+FinalHC3 <- FinalHC3 |> mutate(ST_10min = ST/10)
+```
