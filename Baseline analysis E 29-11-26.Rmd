@@ -1,0 +1,1961 @@
+---
+title: "Physical Behaviour and Incident Dementia: an EPIC-Norfolk Analysis"
+subtitle: "Baseline Analysis"
+author: "Epidemiology7335"
+date: "2026-11-10"
+output:
+  html_document:
+  theme: spacelab
+code_download: true
+code_folding: show
+toc: true
+toc_float: true
+pdf_document:
+  toc: true
+---
+
+```{r}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  cache = TRUE,
+  results = "hide",
+  warning = FALSE,
+  message = FALSE
+)
+```
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  cache = TRUE,
+  results = "hide"
+)
+if("librarian" %in% installed.packages()==FALSE) install.packages(c("librarian"))
+librarian::shelf(
+  knitr, prettydoc, dplyr, readr, gtsummary, tidyr, 
+  naniar, mice, ggplot2, survival, flexsurv, 
+  powerSurvEpi, psych, mosaic, ranger, 
+  gt, mice, car, broom)
+```
+
+## Epic-Norfolk analysis code: Prospective Associations between Physical Behaviour and Dementia
+
+### Baseline analysis
+
+Descriptive statistics for HC3 participants
+
+```{r description of HC3 participants}
+#What are the total person-years?
+sum(FinalHC3$HC3_FOLLOW_UP)
+
+#What is the follow-up distribution?
+favstats(~ HC3_FOLLOW_UP, data = FinalHC3)
+boxplot(FinalHC3$HC3_FOLLOW_UP)
+
+# How many participants have > 10 years of follow-up
+sum(FinalHC3$HC3_FOLLOW_UP >= 10)
+1807/2320*100 # 78%
+
+# What is the age distribution?
+favstats(~ DOC_AGE_HC3, data = FinalHC3)
+describe(FinalHC3$DOC_HC3)
+
+# How many people had accelerometer measures for seven days?
+xtabs(~ VALID_DAYS_BOUTS_HC3, FinalHC3)
+
+# What are the total incident dementia cases?
+FinalHC3 |> filter(if_any(c(INC_DEMENTIA_AD, INC_DEMENTIA_VASCULAR, INC_DEMENTIA_OTH,INC_DEMENTIA_ALL), ~ .x==1)) |> 
+  summarise (Unique_Dementia_Cases = n_distinct(RELEASEID))
+xtabs(~ INC_DEMENTIA_VASCULAR + INC_DEMENTIA_AD + INC_DEMENTIA_OTH, FinalHC3)
+```
+
+Physical behaviour descriptions
+
+```{r distribution of PB variables}
+# Total Physical Activity (TPA)
+hist(FinalHC3$TPA) # Positive skew
+favstats(FinalHC3$TPA)
+
+# Moderate-to-vigorous Physical Activity (MVPA)
+hist(FinalHC3$MVPA) # Positive skew
+favstats(FinalHC3$MVPA)
+
+# Light Physical Activity (LPA)
+hist(FinalHC3$LPA) # Normally distributed
+favstats(FinalHC3$LPA)
+
+# Sedentary time
+hist(FinalHC3$ST) # Normally distributed
+favstats(FinalHC3$ST)
+
+# Sedentary bout time
+hist(FinalHC3$SEDBOUT)
+favstats(FinalHC3$SEDBOUT)
+
+# Number of people achieving more than 150 mins MVPA a week? (extrapolating)
+FinalHC3 <- FinalHC3 |> mutate(weeklyMVPA = MVPA*7)
+favstats(FinalHC3$weeklyMVPA)
+
+FinalHC3recomm <- FinalHC3 |> filter(weeklyMVPA >= 150)
+dim(FinalHC3recomm)
+```
+
+Creating binary covariates for subgroup analysis to avoid sparse cells
+
+```{r, include = FALSE}
+FinalHC3 <- FinalHC3 |> 
+  mutate(MARITAL_STATUSBI = case_when(
+    MARITAL_STATUS3 == "Married" ~ 1,
+    MARITAL_STATUS3 != "Married" ~ 0))
+
+xtabs(~ MARITAL_STATUSBI, FinalHC3)
+
+xtabs(~ CIGSTAT3, FinalHC3)
+FinalHC3 <- FinalHC3 |> 
+  mutate(CIGSTATBI = case_when(
+    CIGSTAT3 == "Never" ~ 0,
+    CIGSTAT3 != "Never" ~ 1))
+
+xtabs(~ CIGSTATBI, FinalHC3)
+
+```
+
+HC3 datasets by sex
+
+```{r datasets by sex}
+FinalHC3_F <- FinalHC3[FinalHC3$FEMALE == 1,]
+dim(FinalHC3_F)
+xtabs(~ INC_DEMENTIA_ALL_NUM, FinalHC3_F)
+
+FinalHC3_M <- FinalHC3[FinalHC3$FEMALE== 0,]
+dim(FinalHC3_M)
+xtabs(~ INC_DEMENTIA_ALL_NUM, FinalHC3_M)
+```
+
+Table of baseline physical behaviour (n = 2320)
+
+```{r Baseline (HC3) PB table}
+# Exposure variables of interest
+HC3Exp <- c("TPA",
+            "MVPA",
+            "LPA",
+            "ST",
+            "SEDBOUT")
+
+HC3Explabels <- list(TPA = "TPA (cpm)",
+                     MVPA = "MVPA (min/day)",
+                     LPA = "LPA (min/day)",
+                     ST = "Total sedentary time (min/day)",
+                     SEDBOUT = "Prolonged sedentary time (min/day)")
+
+hc3_PB.tbl <- FinalHC3 |>
+  tbl_summary(
+    include = HC3Exp,
+    missing = "ifany",
+    statistic = list(all_continuous() ~ "{mean}, ({sd})"),
+    label = HC3Explabels)
+print(hc3_PB.tbl)
+
+
+hc3_PB.tbl <- FinalHC3 |>
+  tbl_summary(
+    include = HC3Exp,
+    by = INC_DEMENTIA_ALL,
+    missing = "ifany",
+    statistic = list(all_continuous() ~ "{mean}, ({sd})"),
+    label = HC3Explabels
+  ) |> add_p() |> bold_p(t = 0.05) |>
+  modify_caption("**Table. Baseline Participant Physical behaviour by Dementia Outcome**")
+print(hc3_PB.tbl)
+
+
+
+```
+
+## Survival analysis
+
+```{r, include = FALSE}
+# Changing TPA so in 100 counts per min
+FinalHC3 <- FinalHC3 |> mutate(TPA = TPA*100)
+favstats(FinalHC3$TPA)
+
+# Changing Sed bout so it's in 10 mins per d
+FinalHC3 <- FinalHC3 |> mutate(SEDBOUT = SEDBOUT*10)
+favstats(FinalHC3$SEDBOUT)
+```
+
+### Whole cohort
+
+Creating survivor function
+
+```{r, include = FALSE}
+# Survival in the overall cohort
+dim(FinalHC3)
+str(FinalHC3)
+
+# Survivor function = time, event
+
+FinalHC3_Surv <- Surv(FinalHC3$HC3_FOLLOW_UP, FinalHC3$INC_DEMENTIA_ALL_NUM)
+FinalHC3_Surv
+
+FinalHC3DEM <- FinalHC3 |> filter(INC_DEMENTIA_ALL_NUM == 1)
+colnames(FinalHC3DEM)
+describe(FinalHC3DEM$EOF_Y10TH)
+
+FinalHC3DEM <- FinalHC3DEM |> mutate(AGE_AT_DIAGNOSIS = DOC_AGE_HC3 + HC3_FOLLOW_UP)
+favstats(FinalHC3DEM$AGE_AT_DIAGNOSIS)
+
+# KM PLOT FOR WHOLE COHORT
+
+KM_Overall <- survfit(FinalHC3_Surv ~ 1, data = FinalHC3)
+plot(KM_Overall, xlab = 'Years',
+     ylab = 'Probability of survival (%)',
+     main = 'Kaplan-Meier survivor function',
+     mark.time=T, # tick marks at times when individuals are censored
+     yscale =100) # survival expressed as percentrage rather than probability
+summary(KM_Overall, times=c(1:20)) # probability of surviving up to year 17 is 83% (80.8 - 85.5% CI)
+```
+
+### Whole cohort: Unadjusted; Minimally adjusted; Fully adjusted Cox Models
+
+```{r Whole cohort survival analysis, include = FALSE}
+
+# ==============================================================================
+#               COX PH: PHYSICAL BEHAVIOUR FOR ALL PARTICIPANTS
+# ==============================================================================
+
+# ==============================================================================
+# MODEL 1: UNADJUSTED
+# ==============================================================================
+# ===================
+# TPA (100 cpm)
+# ===================
+
+WC.M1.TPA.cox <- coxph(FinalHC3_Surv ~ TPA, data = FinalHC3)
+summary(WC.M1.TPA.cox)
+
+# ===================
+# MVPA 10min/daily
+# ===================
+WC.M1.MVPA.cox <- coxph(FinalHC3_Surv ~ MVPA_10min, data = FinalHC3)
+summary(WC.M1.MVPA.cox)
+
+# ===================
+# LPA 10min/daily
+# ===================
+WC.M1.LPA.cox <- coxph(FinalHC3_Surv ~ LPA_10min, data = FinalHC3)
+summary(WC.M1.LPA.cox)
+
+# ===================
+# Sed time 10min/daily
+# ===================
+WC.M1.SED.cox <- coxph(FinalHC3_Surv ~ ST_10min, data = FinalHC3)
+summary(WC.M1.SED.cox)
+
+# ===================
+# 10 min bouts of sedentary time over 30 mins
+# ===================
+WC.M1.SEDBOUT.cox <- coxph(FinalHC3_Surv ~ SEDBOUT, FinalHC3)
+summary(WC.M1.SEDBOUT.cox)
+
+# ==============================================================================
+# MODEL 2: AGE and SEX ADJUSTED 
+# ==============================================================================
+
+# TPA (cpm)
+WC.M2.TPA.cox <- coxph(FinalHC3_Surv ~ TPA + DOC_AGE_HC3 + FEMALE, data = FinalHC3)
+
+# MVPA (10min/daily)
+WC.M2.MVPA.cox <- coxph(FinalHC3_Surv ~ MVPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3)
+
+# LPA (10min/daily)
+WC.M2.LPA.cox <- coxph(FinalHC3_Surv ~ LPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3)
+
+# Sedentary time (10min/daily)
+WC.M2.SED.cox <- coxph(FinalHC3_Surv ~ ST_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3)
+
+# Sed bout time (min)
+WC.M2.SEDBOUT.cox <- coxph(FinalHC3_Surv ~ SEDBOUT + DOC_AGE_HC3 + FEMALE, FinalHC3)
+
+# ==============================================================================
+# MODEL 3: ALL COVARIATE ADJUSTED 
+# ==============================================================================
+cov_list <- c("FEMALE", "DOC_AGE_HC3", "EDLEVEL09", "RETIRED3", 
+                     "URBANRURALSTATUS", "CIGSTAT3", "UNITNOW3", 
+                     "MARITAL_STATUS3", "ALT_BMI_HC3", "BP2",
+                     "HEARING_FU4", "PREV_DISEASE")
+cov_string <- paste(cov_list, collapse = "+")
+
+# TPA 
+WC.M3.TPA.form <- as.formula(paste("FinalHC3_Surv ~ TPA +", cov_string ))
+WC.M3.TPA.cox <- coxph(WC.M3.TPA.form, data = FinalHC3)
+summary(WC.M3.TPA.cox)
+
+# MVPA 10min/d
+WC.M3.MVPA.form <- as.formula(paste("FinalHC3_Surv ~ MVPA_10min +", cov_string ))
+WC.M3.MVPA.cox <- coxph(WC.M3.MVPA.form, data = FinalHC3)
+summary(WC.M3.MVPA.cox)
+
+# LPA 10min/d
+WC.M3.LPA.form <- as.formula(paste("FinalHC3_Surv ~ LPA_10min +", cov_string ))
+WC.M3.LPA.cox <- coxph(WC.M3.LPA.form, data = FinalHC3)
+summary(WC.M3.LPA.cox)
+
+# SED TIME 10min/d
+WC.M3.SED.form <- as.formula(paste("FinalHC3_Surv ~ ST_10min +", cov_string ))
+WC.M3.SED.cox <- coxph(WC.M3.SED.form, data = FinalHC3)
+summary(WC.M3.SED.cox)
+
+# SEDBOUT 10min/d
+WC.M3.SEDBOUT.form <- as.formula(paste("FinalHC3_Surv ~ SEDBOUT +", cov_string ))
+WC.M3.SEDBOUT.cox <- coxph(WC.M3.SEDBOUT.form, data = FinalHC3)
+summary(WC.M3.SEDBOUT.cox)
+
+```
+
+###Sensitivity analysis: Model 3 + adjustment for other physical behaviours
+
+```{r, Model 3 + adjustment for other physical behaviours, include = FALSE}
+# ==============================================================================
+# MODEL 4: ALL COVARIATE ADJUSTED + other physical behaviours
+# ==============================================================================
+cov_list <- c("FEMALE", "DOC_AGE_HC3", "EDLEVEL09", "RETIRED3", 
+                     "URBANRURALSTATUS", "CIGSTAT3", "UNITNOW3", 
+                     "MARITAL_STATUS3", "ALT_BMI_HC3", "BP2",
+                     "HEARING_FU4", "PREV_DISEASE")
+cov_string <- paste(cov_list, collapse = "+")
+
+# MVPA 10min/d
+WC.M4.MVPA.form <- as.formula(paste("FinalHC3_Surv ~ MVPA_10min + LPA_10min + ST_10min +", cov_string ))
+WC.M4.MVPA.cox <- coxph(WC.M4.MVPA.form, data = FinalHC3)
+
+# LPA 10min/d
+WC.M4.LPA.form <- as.formula(paste("FinalHC3_Surv ~ LPA_10min + MVPA_10min + ST_10min +", cov_string ))
+WC.M4.LPA.cox <- coxph(WC.M3.LPA.form, data = FinalHC3)
+
+
+# SED TIME 10min/d
+WC.M4.SED.form <- as.formula(paste("FinalHC3_Surv ~ ST_10min + LPA_10min + MVPA_10min +", cov_string ))
+WC.M4.SED.cox <- coxph(WC.M4.SED.form, data = FinalHC3)
+
+
+# SEDBOUT 10min/d
+WC.M4.SEDBOUT.form <- as.formula(paste("FinalHC3_Surv ~ SEDBOUT + MVPA_10min + LPA_10min + ST_10min +", cov_string ))
+WC.M4.SEDBOUT.cox <- coxph(WC.M3.SEDBOUT.form, data = FinalHC3)
+```
+
+###Sensitivity analysis: excluding participants with dementia in first 2 years
+
+```{r, Excluding those with dementia in first 2 years, include =FALSE}
+FinalHC3_nodem2 <- FinalHC3 |> filter(!(INC_DEMENTIA_ALL_NUM == 1 & HC3_FOLLOW_UP <= 2))
+dim(FinalHC3_nodem2)
+
+xtabs(~ INC_DEMENTIA_ALL_NUM, FinalHC3_nodem2)
+
+# Survivor function = time, event
+FinalHC3_nodem2_Surv <- Surv(FinalHC3_nodem2$HC3_FOLLOW_UP, FinalHC3_nodem2$INC_DEMENTIA_ALL_NUM)
+FinalHC3_nodem2_Surv
+
+# ==============================================================================
+# MODEL 1: UNADJUSTED
+# ==============================================================================
+
+# TPA (cpm)
+WCnodem2.M1.TPA.cox <- coxph(FinalHC3_nodem2_Surv ~ TPA, data = FinalHC3_nodem2)
+summary(WCnodem2.M1.TPA.cox)
+
+# MVPA (10 min/daily)
+WCnodem2.M1.MVPA.cox <- coxph(FinalHC3_nodem2_Surv ~ MVPA_10min, data = FinalHC3_nodem2)
+
+# LPA (10 min/daily)
+WCnodem2.M1.LPA.cox <- coxph(FinalHC3_nodem2_Surv ~ LPA_10min, data = FinalHC3_nodem2)
+
+# Sedentary time (10 min/daily)
+WCnodem2.M1.SED.cox <- coxph(FinalHC3_nodem2_Surv ~ ST_10min, data = FinalHC3_nodem2)
+
+# Sedentary bout time (>30 mins)
+WCnodem2.M1.SEDBOUT.cox <- coxph(FinalHC3_nodem2_Surv ~ SEDBOUT, data = FinalHC3_nodem2)
+
+# ==============================================================================
+# MODEL 2: AGE AND SEX ADJUSTED 
+# ==============================================================================
+
+WCnodem2.M2.TPA.cox <- coxph(FinalHC3_nodem2_Surv ~ TPA + DOC_AGE_HC3 + FEMALE, data = FinalHC3_nodem2)
+
+WCnodem2.M2.MVPA.cox <- coxph(FinalHC3_nodem2_Surv ~ MVPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_nodem2)
+
+WCnodem2.M2.LPA.cox <- coxph(FinalHC3_nodem2_Surv ~ LPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_nodem2)
+
+WCnodem2.M2.SED.cox <- coxph(FinalHC3_nodem2_Surv ~ ST_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_nodem2)
+
+WCnodem2.M2.SEDBOUT.cox <- coxph(FinalHC3_nodem2_Surv ~ SEDBOUT + DOC_AGE_HC3 + FEMALE, data = FinalHC3_nodem2)
+
+# ==============================================================================
+# MODEL 3: ALL COVARIATE ADJUSTED 
+# ==============================================================================
+cov_list <- c("FEMALE", "DOC_AGE_HC3", "EDLEVEL09", "RETIRED3", 
+                     "URBANRURALSTATUS", "CIGSTAT3", "UNITNOW3", 
+                     "MARITAL_STATUS3", "ALT_BMI_HC3", "BP2",
+                     "HEARING_FU4", "PREV_DISEASE")
+cov_string <- paste(cov_list, collapse = "+")
+
+# TPA 
+WCnodem2.M3.TPA.form <- as.formula(paste("FinalHC3_nodem2_Surv ~ TPA +", cov_string ))
+WCnodem2.M3.TPA.cox <- coxph(WCnodem2.M3.TPA.form, data = FinalHC3_nodem2)
+
+# MVPA 10min/d
+WCnodem2.M3.MVPA.form <- as.formula(paste("FinalHC3_nodem2_Surv ~ MVPA_10min +", cov_string ))
+WCnodem2.M3.MVPA.cox <- coxph(WCnodem2.M3.MVPA.form, data = FinalHC3_nodem2)
+
+# LPA 10min/d
+WCnodem2.M3.LPA.form <- as.formula(paste("FinalHC3_nodem2_Surv ~ LPA_10min +", cov_string ))
+WCnodem2.M3.LPA.cox <- coxph(WCnodem2.M3.LPA.form, data = FinalHC3_nodem2)
+
+# SED TIME 10min/d
+WCnodem2.M3.SED.form <- as.formula(paste("FinalHC3_nodem2_Surv ~ ST_10min +", cov_string ))
+WCnodem2.M3.SED.cox <- coxph(WCnodem2.M3.SED.form, data = FinalHC3_nodem2)
+
+# SEDBOUT 10min/d
+WCnodem2.M3.SEDBOUT.form <- as.formula(paste("FinalHC3_nodem2_Surv ~ SEDBOUT +", cov_string ))
+WCnodem2.M3.SEDBOUT.cox <- coxph(WCnodem2.M3.SEDBOUT.form, data = FinalHC3_nodem2)
+
+```
+
+###Sensitivity analysis: excluding participants with dementia in first 5 years
+
+```{r, Excluding those with dementia in first 5 years, include = FALSE}
+FinalHC3_nodem5 <- FinalHC3 |> filter(!(INC_DEMENTIA_ALL_NUM == 1 & HC3_FOLLOW_UP <= 5))
+dim(FinalHC3_nodem5)
+xtabs(~ INC_DEMENTIA_ALL_NUM, FinalHC3_nodem5)
+
+# Survivor function = time, event
+FinalHC3_nodem5_Surv <- Surv(FinalHC3_nodem5$HC3_FOLLOW_UP, FinalHC3_nodem5$INC_DEMENTIA_ALL_NUM)
+FinalHC3_nodem5_Surv
+# ==============================================================================
+# MODEL 1: UNADJUSTED (5-Year Exclusion)
+# ==============================================================================
+
+# TPA 
+WCnodem5.M1.TPA.cox <- coxph(FinalHC3_nodem5_Surv ~ TPA, data = FinalHC3_nodem5)
+
+# MVPA 
+WCnodem5.M1.MVPA.cox <- coxph(FinalHC3_nodem5_Surv ~ MVPA_10min, data = FinalHC3_nodem5)
+
+# LPA 
+WCnodem5.M1.LPA.cox <- coxph(FinalHC3_nodem5_Surv ~ LPA_10min, data = FinalHC3_nodem5)
+
+# Sedentary time 
+WCnodem5.M1.SED.cox <- coxph(FinalHC3_nodem5_Surv ~ ST_10min, data = FinalHC3_nodem5)
+
+# Sedentary bout time
+WCnodem5.M1.SEDBOUT.cox <- coxph(FinalHC3_nodem5_Surv ~ SEDBOUT, data = FinalHC3_nodem5)
+
+# ==============================================================================
+# MODEL 2: AGE AND SEX ADJUSTED (5-Year Exclusion)
+# ==============================================================================
+
+# TPA
+WCnodem5.M2.TPA.cox <- coxph(FinalHC3_nodem5_Surv ~ TPA + DOC_AGE_HC3 + FEMALE, data = FinalHC3_nodem5)
+
+# MVPA
+WCnodem5.M2.MVPA.cox <- coxph(FinalHC3_nodem5_Surv ~ MVPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_nodem5)
+
+# LPA
+WCnodem5.M2.LPA.cox <- coxph(FinalHC3_nodem5_Surv ~ LPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_nodem5)
+
+# Sed time
+WCnodem5.M2.SED.cox <- coxph(FinalHC3_nodem5_Surv ~ ST_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_nodem5)
+
+# Sed bout
+WCnodem5.M2.SEDBOUT.cox <- coxph(FinalHC3_nodem5_Surv ~ SEDBOUT + DOC_AGE_HC3 + FEMALE, data = FinalHC3_nodem5)
+
+# ==============================================================================
+# MODEL 3: FULLY COVARIATE ADJUSTED (5-Year Exclusion)
+# ==============================================================================
+
+covariates_list <- ~ FEMALE + DOC_AGE_HC3 + EDLEVEL09 + RETIRED3 + 
+                     URBANRURALSTATUS + CIGSTAT3 + UNITNOW3 + 
+                     MARITAL_STATUS3 + ALT_BMI_HC3 + BP2 + 
+                     HEARING_FU4 + PREV_DISEASE
+
+# TPA
+WCnodem5.M3.TPA.cox <- coxph(update.formula(FinalHC3_nodem5_Surv ~ TPA, covariates_list), data = FinalHC3_nodem5)
+
+# MVPA
+WCnodem5.M3.MVPA.cox <- coxph(update.formula(FinalHC3_nodem5_Surv ~ MVPA_10min, covariates_list), data = FinalHC3_nodem5)
+
+# LPA
+WCnodem5.M3.LPA.cox <- coxph(update.formula(FinalHC3_nodem5_Surv ~ LPA_10min, covariates_list), data = FinalHC3_nodem5)
+
+# Sed time
+WCnodem5.M3.SED.cox <- coxph(update.formula(FinalHC3_nodem5_Surv ~ ST_10min, covariates_list), data = FinalHC3_nodem5)
+
+# Sed bout
+WCnodem5.M3.SEDBOUT.cox <- coxph(update.formula(FinalHC3_nodem5_Surv ~ SEDBOUT, covariates_list), data = FinalHC3_nodem5)
+
+# ==============================================================================
+# MODEL 3: ALL COVARIATE ADJUSTED 
+# ==============================================================================
+cov_list <- c("FEMALE", "DOC_AGE_HC3", "EDLEVEL09", "RETIRED3", 
+                     "URBANRURALSTATUS", "CIGSTAT3", "UNITNOW3", 
+                     "MARITAL_STATUS3", "ALT_BMI_HC3", "BP2",
+                     "HEARING_FU4", "PREV_DISEASE")
+cov_string <- paste(cov_list, collapse = "+")
+
+# TPA 
+WCnodem5.M3.TPA.form <- as.formula(paste("FinalHC3_nodem5_Surv ~ TPA +", cov_string ))
+WCnodem5.M3.TPA.cox <- coxph(WCnodem5.M3.TPA.form, data = FinalHC3_nodem5)
+
+# MVPA 10min/d
+WCnodem5.M3.MVPA.form <- as.formula(paste("FinalHC3_nodem5_Surv ~ MVPA_10min +", cov_string ))
+WCnodem5.M3.MVPA.cox <- coxph(WCnodem5.M3.MVPA.form, data = FinalHC3_nodem5)
+
+# LPA 10min/d
+WCnodem5.M3.LPA.form <- as.formula(paste("FinalHC3_nodem5_Surv ~ LPA_10min +", cov_string ))
+WCnodem5.M3.LPA.cox <- coxph(WCnodem5.M3.LPA.form, data = FinalHC3_nodem5)
+
+# SED TIME 10min/d
+WCnodem5.M3.SED.form <- as.formula(paste("FinalHC3_nodem5_Surv ~ ST_10min +", cov_string ))
+WCnodem5.M3.SED.cox <- coxph(WCnodem5.M3.SED.form, data = FinalHC3_nodem5)
+
+# SEDBOUT 10min/d
+WCnodem5.M3.SEDBOUT.form <- as.formula(paste("FinalHC3_nodem5_Surv ~ SEDBOUT +", cov_string ))
+WCnodem5.M3.SEDBOUT.cox <- coxph(WCnodem5.M3.SEDBOUT.form, data = FinalHC3_nodem5)
+
+```
+
+### Extraction of whole cohort + dementia exclusion sensitivity analysis results
+
+```{r, creating whole table}
+# Vectors for Cohorts, Models and Exposure variable
+Cohorts <- c("WC", "WCnodem2", "WCnodem5")
+Models <- c("M1", "M2", "M3", "M4")
+Exp.vars <- c("TPA", "MVPA", "LPA", "SED", "SEDBOUT")
+
+Result.list <- list()
+row_counter <- 1
+
+# Automated extraction loop
+for(Cohort in Cohorts) {
+  for(Model in Models) {
+    for(Exp.var in Exp.vars) {
+      term.name <- case_when(
+        Exp.var == "SED" ~ "ST_10min",
+        Exp.var == "MVPA" ~ "MVPA_10min",
+        Exp.var == "LPA" ~ "LPA_10min",
+        Exp.var == "TPA" ~ "TPA",
+        Exp.var == "SEDBOUT" ~ "SEDBOUT"
+        ) 
+    
+      Object.name <- paste0(Cohort, ".", Model, ".", Exp.var, ".cox")
+      
+      if(exists(Object.name)) {
+        Cox.object <- get(Object.name)
+        
+        Tidy.ext <- tidy(Cox.object, exponentiate = TRUE, conf.int = TRUE)
+        
+        Result <- Tidy.ext |> filter(term == term.name)
+        
+        if(nrow(Result) > 0) {
+          Result.list[[row_counter]] <- tibble(
+            COHORT = Cohort,
+            MODEL = Model,
+            EXPOSURE = Exp.var,
+            ESTIMATE = sprintf("%.2f (%.2f, %.2f)", Result$estimate, Result$conf.low, Result$conf.high),
+            P_VALUE = ifelse(Result$p.value < 0.001, "<.001", sub("^0", "", sprintf("%.3f", Result$p.value))),
+            IS_SIG = !is.na(Result$conf.low) & !is.na(Result$conf.high) & 
+              (round(Result$conf.low, 2) > 1 | (round(Result$conf.high, 2) < 1))
+          )
+          
+          row_counter <- row_counter + 1
+        }
+      }
+    }
+  }
+}
+
+WC.master.df <- bind_rows(Result.list)
+nrow(WC.master.df)
+unique(WC.master.df$EXPOSURE)
+colnames(WC.master.df)
+
+WC.master.df |> filter(EXPOSURE == "MVPA") |> 
+  select(COHORT, MODEL, EXPOSURE, ESTIMATE, P_VALUE, IS_SIG)
+```
+
+### Table of whole cohort results
+
+```{r, include =FALSE}
+ls(pattern = "cox")
+
+WC.master.tbl <- WC.master.df |> 
+  pivot_wider(
+    id_cols = c(COHORT, MODEL),
+    names_from = EXPOSURE,
+    values_from = c(ESTIMATE, P_VALUE, IS_SIG)) |>
+  gt(groupname_col = "COHORT") |> 
+  cols_hide(columns = starts_with("IS_SIG_"))|>
+  cols_label(
+    MODEL = "Model",
+    ESTIMATE_TPA = "HR (95% CI)", P_VALUE_TPA = "p",
+    ESTIMATE_MVPA = "HR (95% CI)", P_VALUE_MVPA = "p",
+    ESTIMATE_LPA = "HR (95% CI)",  P_VALUE_LPA = "p",
+    ESTIMATE_SED = "HR (95% CI)",   P_VALUE_SED = "p",
+    ESTIMATE_SEDBOUT = "HR (95% CI)", P_VALUE_SEDBOUT = "p",
+    ) |>
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_TPA, rows = IS_SIG_TPA)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_MVPA, rows = IS_SIG_MVPA)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_LPA, rows = IS_SIG_LPA)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_SED, rows = IS_SIG_SED)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_SEDBOUT, rows = IS_SIG_SEDBOUT)
+    ) |> 
+
+  tab_spanner(label = "TPA", columns = c(ESTIMATE_TPA, P_VALUE_TPA)) |>
+    tab_spanner(label = "MVPA", columns = c(ESTIMATE_MVPA,  P_VALUE_MVPA )) |>
+    tab_spanner(label = "LPA", columns = c(ESTIMATE_LPA,  P_VALUE_LPA)) |>
+    tab_spanner(label = "SED", columns = c(ESTIMATE_SED,  P_VALUE_SED)) |>
+    tab_spanner(label = "SED BOUT", columns = c(ESTIMATE_SEDBOUT,  P_VALUE_SEDBOUT)) |>
+  
+  tab_header(
+    title = "Cox Regression Model Estimates of the Association between Physical Behaviour and Incident Dementia",
+    subtitle = "TPA = Total physical activity, MVPA = Moderate-to-vigorous physical activity, LPA = Light physical activity, SED = Sedentary behaviour, SEDBOUT = Sedentary bouts > 30 mins") |>
+  tab_options(table.font.size = pct(80))
+WC.master.tbl
+table(WC.master.df$IS_SIG, useNA= "ifany")
+# gtsave(WC.master.tbl, filename = "WC_Physical_Behaviour_Cox_Models.png")
+```
+
+```{r}
+Test <- tidy(WC.M3.TPA.cox, exponentiate = TRUE, conf.int = TRUE)
+print(Test)
+```
+
+###Sex subgroup analysis
+
+```{r, include =FALSE}
+dim(FinalHC3_F) 
+xtabs(~ INC_DEMENTIA_ALL_NUM, FinalHC3_F)
+xtabs(~ MARITAL_STATUS3, FinalHC3_F)
+
+dim(FinalHC3_M)
+xtabs(~ INC_DEMENTIA_ALL_NUM, FinalHC3_M)
+
+# FEMALE survivor function
+FinalHC3_F_Surv <- Surv(FinalHC3_F$HC3_FOLLOW_UP, FinalHC3_F$INC_DEMENTIA_ALL_NUM)
+
+# MALE survivor function
+FinalHC3_M_Surv <- Surv(FinalHC3_M$HC3_FOLLOW_UP, FinalHC3_M$INC_DEMENTIA_ALL_NUM)
+
+# Female, model 1:
+
+# TPA
+F.M1.TPA.cox <- coxph(FinalHC3_F_Surv ~ TPA, data = FinalHC3_F) 
+
+# MVPA 
+F.M1.MVPA.cox <- coxph(FinalHC3_F_Surv ~ MVPA_10min, data = FinalHC3_F)
+
+# LPA 
+F.M1.LPA.cox <- coxph(FinalHC3_F_Surv ~ LPA_10min, data = FinalHC3_F)
+
+# SED
+F.M1.SED.cox <- coxph(FinalHC3_F_Surv ~ ST_10min, data = FinalHC3_F)
+
+# SEDBOUT 
+F.M1.SEDBOUT.cox <- coxph(FinalHC3_F_Surv ~ SEDBOUT, data = FinalHC3_F)
+
+# Males, model 1:
+
+# TPA
+M.M1.TPA.cox <- coxph(FinalHC3_M_Surv ~ TPA, data = FinalHC3_M)
+
+# MVPA 
+M.M1.MVPA.cox <- coxph(FinalHC3_M_Surv ~ MVPA_10min, data = FinalHC3_M)
+
+# LPA 
+M.M1.LPA.cox <- coxph(FinalHC3_M_Surv ~ LPA_10min, data = FinalHC3_M)
+
+# SED
+M.M1.SED.cox <- coxph(FinalHC3_M_Surv ~ ST_10min, data = FinalHC3_M)
+
+# SEDBOUT
+M.M1.SEDBOUT.cox <- coxph(FinalHC3_M_Surv ~ SEDBOUT, data = FinalHC3_M)
+
+
+# Female, model 2:
+
+# TPA
+F.M2.TPA.cox <- coxph(FinalHC3_F_Surv ~ TPA + DOC_AGE_HC3, data = FinalHC3_F) 
+F.M2.TPA.cox
+
+# MVPA 
+F.M2.MVPA.cox <- coxph(FinalHC3_F_Surv ~ MVPA_10min + DOC_AGE_HC3, data = FinalHC3_F)
+
+# LPA 
+F.M2.LPA.cox <- coxph(FinalHC3_F_Surv ~ LPA_10min + DOC_AGE_HC3, data = FinalHC3_F)
+
+# SED
+F.M2.SED.cox <- coxph(FinalHC3_F_Surv ~ ST_10min + DOC_AGE_HC3, data = FinalHC3_F)
+
+# SEDBOUT 
+F.M2.SEDBOUT.cox <- coxph(FinalHC3_F_Surv ~ SEDBOUT + DOC_AGE_HC3, data = FinalHC3_F)
+
+# Males, model 1:
+
+# TPA
+M.M2.TPA.cox <- coxph(FinalHC3_M_Surv ~ TPA + DOC_AGE_HC3, data = FinalHC3_M)
+
+# MVPA 
+M.M2.MVPA.cox <- coxph(FinalHC3_M_Surv ~ MVPA_10min + DOC_AGE_HC3, data = FinalHC3_M)
+
+# LPA 
+M.M2.LPA.cox <- coxph(FinalHC3_M_Surv ~ LPA_10min + DOC_AGE_HC3, data = FinalHC3_M)
+
+# SED
+M.M2.SED.cox <- coxph(FinalHC3_M_Surv ~ ST_10min + DOC_AGE_HC3, data = FinalHC3_M)
+
+# SEDBOUT
+M.M2.SEDBOUT.cox <- coxph(FinalHC3_M_Surv ~ SEDBOUT + DOC_AGE_HC3, data = FinalHC3_M)
+
+
+# Female model 3 (covariate adjusted excluding marital status)
+
+cov_list.2 <- c("DOC_AGE_HC3", "EDLEVEL09", "RETIRED3", 
+                     "URBANRURALSTATUS", "CIGSTAT3", "UNITNOW3", 
+                      "ALT_BMI_HC3", "BP2", "HEARING_FU4", 
+                "PREV_DISEASE", "MARITAL_STATUSBI")
+cov_string.2 <- paste(cov_list.2, collapse = "+")
+
+# TPA 
+F.M3.TPA.form <- as.formula(paste("FinalHC3_F_Surv ~ TPA +", cov_string.2 ))
+F.M3.TPA.cox <- coxph(F.M3.TPA.form, data = FinalHC3_F)
+F.M3.TPA.cox
+
+# MVPA 10min/d
+F.M3.MVPA.form <- as.formula(paste("FinalHC3_F_Surv ~ MVPA_10min +", cov_string.2 ))
+F.M3.MVPA.cox <- coxph(F.M3.MVPA.form, data = FinalHC3_F)
+
+# LPA 10min/d
+F.M3.LPA.form <- as.formula(paste("FinalHC3_F_Surv ~ LPA_10min +", cov_string.2 ))
+F.M3.LPA.cox <- coxph(F.M3.LPA.form, data = FinalHC3_F)
+
+# SED TIME 10min/d
+F.M3.SED.form <- as.formula(paste("FinalHC3_F_Surv ~ ST_10min +", cov_string.2 ))
+F.M3.SED.cox <- coxph(F.M3.SED.form, data = FinalHC3_F)
+
+# SEDBOUT 10min/d
+F.M3.SEDBOUT.form <- as.formula(paste("FinalHC3_F_Surv ~ SEDBOUT +", cov_string.2 ))
+F.M3.SEDBOUT.cox <- coxph(F.M3.SEDBOUT.form, data = FinalHC3_F)
+
+
+# Male model 3 (covariate adjusted but no marital status)
+
+# TPA 
+M.M3.TPA.form <- as.formula(paste("FinalHC3_M_Surv ~ TPA +", cov_string.2 ))
+M.M3.TPA.cox <- coxph(M.M3.TPA.form, data = FinalHC3_M)
+
+# MVPA 10min/d
+M.M3.MVPA.form <- as.formula(paste("FinalHC3_M_Surv ~ MVPA_10min +", cov_string.2 ))
+M.M3.MVPA.cox <- coxph(M.M3.MVPA.form, data = FinalHC3_M)
+
+# LPA 10min/d
+M.M3.LPA.form <- as.formula(paste("FinalHC3_M_Surv ~ LPA_10min +", cov_string.2 ))
+M.M3.LPA.cox <- coxph(M.M3.LPA.form, data = FinalHC3_M)
+
+# SED TIME 10min/d
+M.M3.SED.form <- as.formula(paste("FinalHC3_M_Surv ~ ST_10min +", cov_string.2 ))
+M.M3.SED.cox <- coxph(M.M3.SED.form, data = FinalHC3_M)
+
+# SEDBOUT 10min/d
+M.M3.SEDBOUT.form <- as.formula(paste("FinalHC3_M_Surv ~ SEDBOUT +", cov_string.2 ))
+M.M3.SEDBOUT.cox <- coxph(M.M3.SEDBOUT.form, data = FinalHC3_M)
+
+```
+
+Extraction loop for Cox models 1 and 3 by sex
+
+```{R, include = FALSE}
+Cohorts2 <- c("F", "M")
+Models2 <- c("M1", "M2", "M3")
+Exp.vars2 <- c("TPA", "MVPA", "LPA", "SED", "SEDBOUT")
+
+Result.list2 <- list()
+row_counter <- 1
+
+# Automated extraction loop
+for(Cohort2 in Cohorts2) {
+  for(Model2 in Models2) {
+    for(Exp.var2 in Exp.vars2) {
+      term.name <- case_when(
+        Exp.var2 == "SED" ~ "ST_10min",
+        Exp.var2 == "MVPA" ~ "MVPA_10min",
+        Exp.var2 == "LPA" ~ "LPA_10min",
+        Exp.var2 == "TPA" ~ "TPA",
+        Exp.var2 == "SEDBOUT" ~ "SEDBOUT") 
+    
+      Object.name <- paste0(Cohort2, ".", Model2, ".", Exp.var2, ".cox")
+      
+      if(exists(Object.name)) {
+        Cox.object <- get(Object.name)
+        
+        Tidy.ext <- tidy(Cox.object, exponentiate = TRUE, conf.int = TRUE)
+        
+        Result <- Tidy.ext |> filter(term == term.name)
+        
+        if(nrow(Result) > 0) {
+          Result.list2[[row_counter]] <- tibble(
+            COHORT = Cohort2,
+            MODEL = Model2,
+            EXPOSURE = Exp.var2,
+            ESTIMATE = sprintf("%.2f (%.2f, %.2f)", Result$estimate, Result$conf.low, Result$conf.high),
+             P_VALUE = ifelse(Result$p.value < 0.001, "<.001", sub("^0", "", sprintf("%.3f", Result$p.value))),
+            IS_SIG = !is.na(Result$conf.low) & !is.na(Result$conf.high) & 
+              (round(Result$conf.low, 2) > 1 | (round(Result$conf.high, 2) < 1))
+          )
+          
+          row_counter <- row_counter + 1
+        }
+      }
+    }
+  }
+}
+
+str(Result.list2)
+
+Sexes.master.df <- bind_rows(Result.list2)
+nrow(Sexes.master.df)
+unique(Sexes.master.df$EXPOSURE)
+colnames(Sexes.master.df)
+```
+
+```{r, include = FALSE}
+Sexes.master.tbl <- Sexes.master.df |> 
+  pivot_wider(
+    id_cols = c(COHORT, MODEL),
+    names_from = EXPOSURE,
+    values_from = c(ESTIMATE, P_VALUE, IS_SIG)) |>
+  gt(groupname_col = "COHORT") |> 
+  cols_hide(columns = starts_with("IS_SIG_"))|>
+  cols_label(
+    MODEL = "Model",
+    ESTIMATE_TPA = "HR (95% CI)", P_VALUE_TPA = "p",
+    ESTIMATE_MVPA = "HR (95% CI)", P_VALUE_MVPA = "p",
+    ESTIMATE_LPA = "HR (95% CI)",  P_VALUE_LPA = "p",
+    ESTIMATE_SED = "HR (95% CI)",   P_VALUE_SED = "p",
+    ESTIMATE_SEDBOUT = "HR (95% CI)", P_VALUE_SEDBOUT = "p",
+    ) |>
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_TPA, rows = IS_SIG_TPA)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_MVPA, rows = IS_SIG_MVPA)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_LPA, rows = IS_SIG_LPA)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_SED, rows = IS_SIG_SED)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_SEDBOUT, rows = IS_SIG_SEDBOUT)
+    ) |> 
+
+  tab_spanner(label = "TPA", columns = c(ESTIMATE_TPA, P_VALUE_TPA)) |>
+    tab_spanner(label = "MVPA", columns = c(ESTIMATE_MVPA,  P_VALUE_MVPA )) |>
+    tab_spanner(label = "LPA", columns = c(ESTIMATE_LPA,  P_VALUE_LPA)) |>
+    tab_spanner(label = "SED", columns = c(ESTIMATE_SED,  P_VALUE_SED)) |>
+    tab_spanner(label = "SED BOUT", columns = c(ESTIMATE_SEDBOUT,  P_VALUE_SEDBOUT))  |>
+  
+  tab_header(
+    title = "Sex Subgroup Analysis: Cox Regression Model Estimates of the Association between Physical Behaviour and Incident Dementia",
+    subtitle = "TPA = Total physical activity, MVPA = Moderate-to-vigorous physical activity, LPA = Light physical activity, SED = Sedentary behaviour, SEDBOUT = Sedentary bouts > 30 mins") |>
+  tab_options(table.font.size = pct(80))
+
+Sexes.master.tbl
+```
+
+###Subgroup analysis: AGE
+
+```{R, include = FALSE}
+# TERTILE AGE DATASETS
+
+# AGE TERTILE 1
+FinalHC3_Q1 <- FinalHC3 |> filter(ntile(DOC_AGE_HC3, 3) == 1)
+dim(FinalHC3_Q1)
+
+describe(FinalHC3_Q1$DOC_AGE_HC3)
+favstats(FinalHC3_Q1$DOC_AGE_HC3)
+describe(FinalHC3_Q1$HC3_FOLLOW_UP)
+
+FinalHC3_Q1Surv <- Surv(FinalHC3_Q1$HC3_FOLLOW_UP, FinalHC3_Q1$INC_DEMENTIA_ALL_NUM)
+xtabs(~ INC_DEMENTIA_ALL_NUM, FinalHC3_Q1)
+
+# AGE TERTILE 2
+FinalHC3_Q2 <- FinalHC3 |> filter(ntile(DOC_AGE_HC3, 3) == 2)
+dim(FinalHC3_Q2)
+
+favstats(FinalHC3_Q2$DOC_AGE_HC3)
+describe(FinalHC3_Q2$DOC_AGE_HC3)
+describe(FinalHC3_Q2$HC3_FOLLOW_UP)
+
+FinalHC3_Q2Surv <- Surv(FinalHC3_Q2$HC3_FOLLOW_UP, FinalHC3_Q2$INC_DEMENTIA_ALL_NUM)
+xtabs(~ INC_DEMENTIA_ALL_NUM, FinalHC3_Q2)
+
+# AGE TERTILE 3
+FinalHC3_Q3 <- FinalHC3 |> filter(ntile(DOC_AGE_HC3, 3) == 3)
+dim(FinalHC3_Q3)
+
+favstats(FinalHC3_Q3$DOC_AGE_HC3)
+describe(FinalHC3_Q3$DOC_AGE_HC3)
+describe(FinalHC3_Q3$HC3_FOLLOW_UP)
+
+FinalHC3_Q3Surv <- Surv(FinalHC3_Q3$HC3_FOLLOW_UP, FinalHC3_Q3$INC_DEMENTIA_ALL_NUM)
+xtabs(~ INC_DEMENTIA_ALL_NUM, FinalHC3_Q3)
+```
+
+```{R, include = FALSE}
+# TERTILE AGE MODELS
+
+#====================================
+# MODEL 1
+#====================================
+
+# model 1 (unadjusted) - tertile 1
+
+# TPA
+Age1.M1.TPA.cox <- coxph(FinalHC3_Q1Surv ~ TPA, data = FinalHC3_Q1) 
+
+# MVPA 
+Age1.M1.MVPA.cox <- coxph(FinalHC3_Q1Surv ~ MVPA_10min, data = FinalHC3_Q1)
+
+# LPA 
+Age1.M1.LPA.cox <- coxph(FinalHC3_Q1Surv ~ LPA_10min, data = FinalHC3_Q1)
+
+# SED
+Age1.M1.SED.cox <- coxph(FinalHC3_Q1Surv ~ ST_10min, data = FinalHC3_Q1)
+
+# SEDBOUT 
+Age1.M1.SEDBOUT.cox <- coxph(FinalHC3_Q1Surv ~ SEDBOUT, data = FinalHC3_Q1)
+
+# model 1 (unadjusted) - tertile 2
+
+# TPA
+Age2.M1.TPA.cox <- coxph(FinalHC3_Q2Surv ~ TPA, data = FinalHC3_Q2) 
+
+# MVPA 
+Age2.M1.MVPA.cox <- coxph(FinalHC3_Q2Surv ~ MVPA_10min, data = FinalHC3_Q2)
+
+# LPA 
+Age2.M1.LPA.cox <- coxph(FinalHC3_Q2Surv ~ LPA_10min, data = FinalHC3_Q2)
+
+# SED
+Age2.M1.SED.cox <- coxph(FinalHC3_Q2Surv ~ ST_10min, data = FinalHC3_Q2)
+
+# SEDBOUT 
+Age2.M1.SEDBOUT.cox <- coxph(FinalHC3_Q2Surv ~ SEDBOUT, data = FinalHC3_Q2)
+
+# model 1 (unadjusted) - tertile 3
+
+# TPA
+Age3.M1.TPA.cox <- coxph(FinalHC3_Q3Surv ~ TPA, data = FinalHC3_Q3) 
+
+# MVPA 
+Age3.M1.MVPA.cox <- coxph(FinalHC3_Q3Surv ~ MVPA_10min, data = FinalHC3_Q3)
+
+# LPA 
+Age3.M1.LPA.cox <- coxph(FinalHC3_Q3Surv ~ LPA_10min, data = FinalHC3_Q3)
+
+# SED
+Age3.M1.SED.cox <- coxph(FinalHC3_Q3Surv ~ ST_10min, data = FinalHC3_Q3)
+
+# SEDBOUT 
+Age3.M1.SEDBOUT.cox <- coxph(FinalHC3_Q3Surv ~ SEDBOUT, data = FinalHC3_Q3)
+
+#====================================
+# MODEL 2
+#====================================
+
+# model 2 (unadjusted) - tertile 1
+
+# TPA
+Age1.M2.TPA.cox <- coxph(FinalHC3_Q1Surv ~ TPA + DOC_AGE_HC3 + FEMALE, data = FinalHC3_Q1) 
+
+# MVPA 
+Age1.M2.MVPA.cox <- coxph(FinalHC3_Q1Surv ~ MVPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_Q1)
+
+# LPA 
+Age1.M2.LPA.cox <- coxph(FinalHC3_Q1Surv ~ LPA_10min  + DOC_AGE_HC3 + FEMALE, data = FinalHC3_Q1)
+
+# SED
+Age1.M2.SED.cox <- coxph(FinalHC3_Q1Surv ~ ST_10min  + DOC_AGE_HC3 + FEMALE, data = FinalHC3_Q1)
+
+# SEDBOUT 
+Age1.M2.SEDBOUT.cox <- coxph(FinalHC3_Q1Surv ~ SEDBOUT  + DOC_AGE_HC3 + FEMALE, data = FinalHC3_Q1)
+
+# model 1 (unadjusted) - tertile 2
+
+# TPA
+Age2.M2.TPA.cox <- coxph(FinalHC3_Q2Surv ~ TPA  + DOC_AGE_HC3 + FEMALE, data = FinalHC3_Q2) 
+
+# MVPA 
+Age2.M2.MVPA.cox <- coxph(FinalHC3_Q2Surv ~ MVPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_Q2)
+
+# LPA 
+Age2.M2.LPA.cox <- coxph(FinalHC3_Q2Surv ~ LPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_Q2)
+
+# SED
+Age2.M2.SED.cox <- coxph(FinalHC3_Q2Surv ~ ST_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_Q2)
+
+# SEDBOUT 
+Age2.M2.SEDBOUT.cox <- coxph(FinalHC3_Q2Surv ~ SEDBOUT + DOC_AGE_HC3 + FEMALE, data = FinalHC3_Q2)
+
+# model 1 (unadjusted) - tertile 3
+
+# TPA
+Age3.M2.TPA.cox <- coxph(FinalHC3_Q3Surv ~ TPA + DOC_AGE_HC3 + FEMALE, data = FinalHC3_Q3) 
+
+# MVPA 
+Age3.M2.MVPA.cox <- coxph(FinalHC3_Q3Surv ~ MVPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_Q3)
+
+# LPA 
+Age3.M2.LPA.cox <- coxph(FinalHC3_Q3Surv ~ LPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_Q3)
+
+# SED
+Age3.M2.SED.cox <- coxph(FinalHC3_Q3Surv ~ ST_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_Q3)
+
+# SEDBOUT 
+Age3.M2.SEDBOUT.cox <- coxph(FinalHC3_Q3Surv ~ SEDBOUT + DOC_AGE_HC3 + FEMALE, data = FinalHC3_Q3)
+
+# ==============================================================================
+# MODEL 3: ADJUSTED 
+# ==============================================================================
+
+cov_list.3 <- c("FEMALE", "DOC_AGE_HC3", "EDLEVEL09", "RETIRED3", 
+                     "URBANRURALSTATUS", "CIGSTATBI", "UNITNOW3", "MARITAL_STATUSBI",
+                      "ALT_BMI_HC3", "BP2", "HEARING_FU4", "PREV_DISEASE") 
+cov_string.3 <- paste(cov_list.3, collapse = "+")
+
+# model 3 (adjusted) - tertile 1
+
+# TPA
+Age1.M3.TPA.form <- as.formula(paste("FinalHC3_Q1Surv ~ TPA +", cov_string.3 ))
+Age1.M3.TPA.cox <- coxph(Age1.M3.TPA.form, data = FinalHC3_Q1)
+Age1.M3.TPA.cox
+
+# MVPA 10min/d
+Age1.M3.MVPA.form <- as.formula(paste("FinalHC3_Q1Surv ~ MVPA_10min +", cov_string.3 ))
+Age1.M3.MVPA.cox <- coxph(Age1.M3.MVPA.form, data = FinalHC3_Q1)
+
+# LPA 10min/d
+Age1.M3.LPA.form <- as.formula(paste("FinalHC3_Q1Surv ~ LPA_10min +", cov_string.3 ))
+Age1.M3.LPA.cox <- coxph(Age1.M3.LPA.form, data = FinalHC3_Q1)
+
+# SED TIME 10min/d
+Age1.M3.SED.form <- as.formula(paste("FinalHC3_Q1Surv ~ ST_10min +", cov_string.3 ))
+Age1.M3.SED.cox <- coxph(Age1.M3.SED.form, data = FinalHC3_Q1)
+Age1.M3.SED.cox
+
+# SEDBOUT 10min/d
+Age1.M3.SEDBOUT.form <- as.formula(paste("FinalHC3_Q1Surv ~ SEDBOUT +", cov_string.3 ))
+Age1.M3.SEDBOUT.cox <- coxph(Age1.M3.SEDBOUT.form, data = FinalHC3_Q1)
+
+
+# model 3 (adjusted) - tertile 2
+
+# TPA
+Age2.M3.TPA.form <- as.formula(paste("FinalHC3_Q2Surv ~ TPA +", cov_string.3 ))
+Age2.M3.TPA.cox <- coxph(Age2.M3.TPA.form, data = FinalHC3_Q2)
+Age2.M3.TPA.cox
+
+# MVPA 10min/d
+Age2.M3.MVPA.form <- as.formula(paste("FinalHC3_Q2Surv ~ MVPA_10min +", cov_string.3 ))
+Age2.M3.MVPA.cox <- coxph(Age2.M3.MVPA.form, data = FinalHC3_Q2)
+
+# LPA 10min/d
+Age2.M3.LPA.form <- as.formula(paste("FinalHC3_Q2Surv ~ LPA_10min +", cov_string.3 ))
+Age2.M3.LPA.cox <- coxph(Age2.M3.LPA.form, data = FinalHC3_Q2)
+
+# SED TIME 10min/d
+Age2.M3.SED.form <- as.formula(paste("FinalHC3_Q2Surv ~ ST_10min +", cov_string.3 ))
+Age2.M3.SED.cox <- coxph(Age2.M3.SED.form, data = FinalHC3_Q2)
+
+# SEDBOUT 10min/d
+Age2.M3.SEDBOUT.form <- as.formula(paste("FinalHC3_Q2Surv ~ SEDBOUT +", cov_string.3 ))
+Age2.M3.SEDBOUT.cox <- coxph(Age2.M3.SEDBOUT.form, data = FinalHC3_Q2)
+
+
+# model 3 (adjusted) - tertile 3
+
+# TPA
+Age3.M3.TPA.form <- as.formula(paste("FinalHC3_Q3Surv ~ TPA +", cov_string.3 ))
+Age3.M3.TPA.cox <- coxph(Age3.M3.TPA.form, data = FinalHC3_Q3)
+Age3.M3.TPA.cox
+
+# MVPA 10min/d
+Age3.M3.MVPA.form <- as.formula(paste("FinalHC3_Q3Surv ~ MVPA_10min +", cov_string.3 ))
+Age3.M3.MVPA.cox <- coxph(Age3.M3.MVPA.form, data = FinalHC3_Q3)
+
+# LPA 10min/d
+Age3.M3.LPA.form <- as.formula(paste("FinalHC3_Q3Surv ~ LPA_10min +", cov_string.3 ))
+Age3.M3.LPA.cox <- coxph(Age3.M3.LPA.form, data = FinalHC3_Q3)
+
+# SED TIME 10min/d
+Age3.M3.SED.form <- as.formula(paste("FinalHC3_Q3Surv ~ ST_10min +", cov_string.3 ))
+Age3.M3.SED.cox <- coxph(Age3.M3.SED.form, data = FinalHC3_Q3)
+
+# SEDBOUT 10min/d
+Age3.M3.SEDBOUT.form <- as.formula(paste("FinalHC3_Q3Surv ~ SEDBOUT +", cov_string.3 ))
+Age3.M3.SEDBOUT.cox <- coxph(Age3.M3.SEDBOUT.form, data = FinalHC3_Q3)
+
+```
+
+```{R, Extraction loop for age, include = FALSE}
+Cohorts3 <- c("Age1", "Age2", "Age3")
+Models3 <- c("M1", "M2", "M3")
+Exp.vars3 <- c("TPA", "MVPA", "LPA", "SED", "SEDBOUT")
+
+Result.list3 <- list()
+row_counter <- 1
+
+# Automated extraction loop
+for(Cohort3 in Cohorts3) {
+  for(Model3 in Models3) {
+    for(Exp.var3 in Exp.vars3) {
+      term.name <- case_when(
+        Exp.var3 == "SED" ~ "ST_10min",
+        Exp.var3 == "MVPA" ~ "MVPA_10min",
+        Exp.var3 == "LPA" ~ "LPA_10min",
+        Exp.var3 == "TPA" ~ "TPA",
+        Exp.var3 == "SEDBOUT" ~ "SEDBOUT") 
+    
+      Object.name <- paste0(Cohort3, ".", Model3, ".", Exp.var3, ".cox")
+      
+      if(exists(Object.name)) {
+        Cox.object <- get(Object.name)
+        
+        Tidy.ext <- tidy(Cox.object, exponentiate = TRUE, conf.int = TRUE)
+        
+        Result <- Tidy.ext |> filter(term == term.name)
+        
+        if(nrow(Result) > 0) {
+          Result.list3[[row_counter]] <- tibble(
+            COHORT = Cohort3,
+            MODEL = Model3,
+            EXPOSURE = Exp.var3,
+            ESTIMATE = sprintf("%.2f (%.2f, %.2f)", Result$estimate, Result$conf.low, Result$conf.high),
+            P_VALUE = ifelse(Result$p.value < 0.001, "<.001", sub("^0", "", sprintf("%.3f", Result$p.value))),
+            IS_SIG = !is.na(Result$conf.low) & !is.na(Result$conf.high) & 
+              (round(Result$conf.low, 2) > 1 | (round(Result$conf.high, 2) < 1))
+          )
+          
+          row_counter <- row_counter + 1
+        }
+      }
+    }
+  }
+}
+
+str(Result.list3)
+
+Age.master.df <- bind_rows(Result.list3)
+
+nrow(Age.master.df)
+unique(Age.master.df$EXPOSURE)
+colnames(Age.master.df)
+```
+
+```{R, Extraction loop, include = FALSE}
+Age.master.tbl <- Age.master.df |> 
+  pivot_wider(
+    id_cols = c(COHORT, MODEL),
+    names_from = EXPOSURE,
+    values_from = c(ESTIMATE, P_VALUE, IS_SIG)) |>
+  gt(groupname_col = "COHORT") |> 
+  cols_hide(columns = starts_with("IS_SIG_"))|>
+  cols_label(
+    MODEL = "Model",
+     ESTIMATE_TPA = "HR (95% CI)", P_VALUE_TPA = "p",
+    ESTIMATE_MVPA = "HR (95% CI)", P_VALUE_MVPA = "p",
+    ESTIMATE_LPA = "HR (95% CI)",  P_VALUE_LPA = "p",
+    ESTIMATE_SED = "HR (95% CI)",   P_VALUE_SED = "p",
+    ESTIMATE_SEDBOUT = "HR (95% CI)", P_VALUE_SEDBOUT = "p",
+    ) |>
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_TPA, rows = IS_SIG_TPA)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_MVPA, rows = IS_SIG_MVPA)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_LPA, rows = IS_SIG_LPA)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_SED, rows = IS_SIG_SED)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_SEDBOUT, rows = IS_SIG_SEDBOUT)
+    ) |> 
+
+  tab_spanner(label = "TPA", columns = c(ESTIMATE_TPA, P_VALUE_TPA)) |>
+    tab_spanner(label = "MVPA", columns = c(ESTIMATE_MVPA,  P_VALUE_MVPA )) |>
+    tab_spanner(label = "LPA", columns = c(ESTIMATE_LPA,  P_VALUE_LPA)) |>
+    tab_spanner(label = "SED", columns = c(ESTIMATE_SED,  P_VALUE_SED)) |>
+    tab_spanner(label = "SED BOUT", columns = c(ESTIMATE_SEDBOUT,  P_VALUE_SEDBOUT)) |>
+  
+  tab_header(
+    title = "Age Subgroup Analysis: Cox Regression Model Estimates of the Association between Physical Behaviour and Incident Dementia",
+    subtitle = "TPA = Total physical activity, MVPA = Moderate-to-vigorous physical activity, LPA = Light physical activity, SED = Sedentary behaviour, SEDBOUT = Sedentary bouts > 30 mins") |>
+  tab_options(table.font.size = pct(80))
+
+Age.master.tbl
+
+```
+
+### Subgroup analysis: BMI
+
+```{R, include = FALSE}
+#BMI subgroup dfs and survivor functions
+FinalHC3 <- FinalHC3 |> mutate(
+  ALT_BMI_HC3_CAT = case_when(ALT_BMI_HC3 < 18.5 ~ 1,
+                              ALT_BMI_HC3 >= 18.5 & ALT_BMI_HC3 < 25.0 ~ 2,
+                              ALT_BMI_HC3 >= 25.0 & ALT_BMI_HC3 < 30.0 ~ 3,
+                              ALT_BMI_HC3 >= 30 ~ 4,
+                              TRUE ~ NA_real_)) |> 
+  mutate(ALT_BMI_HC3_CAT = factor(ALT_BMI_HC3_CAT,
+                                  levels = c(1, 2, 3, 4),
+                                  labels = c("Underweight", "Normal", "Overweight", "Obese")))
+
+
+# BMI subgroups
+
+# Normal + underweight
+FinalHC3_UWNorm <- FinalHC3 |> filter(ALT_BMI_HC3_CAT == "Underweight" | ALT_BMI_HC3_CAT == "Normal")
+dim(FinalHC3_UWNorm)
+xtabs(~ INC_DEMENTIA_ALL_NUM, FinalHC3_UWNorm)
+
+FinalHC3_UWNormSurv <- Surv(FinalHC3_UWNorm$HC3_FOLLOW_UP, FinalHC3_UWNorm$INC_DEMENTIA_ALL_NUM)
+
+# Overweight 
+FinalHC3_OW <- FinalHC3 |> filter(ALT_BMI_HC3_CAT == "Overweight")
+dim(FinalHC3_OW)
+xtabs(~ INC_DEMENTIA_ALL_NUM, FinalHC3_OW)
+
+FinalHC3_OWSurv <- Surv(FinalHC3_OW$HC3_FOLLOW_UP, FinalHC3_OW$INC_DEMENTIA_ALL_NUM)
+
+# Obese 
+FinalHC3_OB <- FinalHC3 |> filter(ALT_BMI_HC3_CAT == "Obese")
+xtabs(~ INC_DEMENTIA_ALL_NUM, FinalHC3_OB)
+dim(FinalHC3_OB)
+
+FinalHC3_OBSurv <- Surv(FinalHC3_OB$HC3_FOLLOW_UP, FinalHC3_OB$INC_DEMENTIA_ALL_NUM)
+```
+
+```{R, include = FALSE}
+# BMI MODELS
+#====================================
+# MODEL 1
+#====================================
+
+# model 1 (unadjusted) - normal + underweight
+
+# TPA
+NUW.M1.TPA.cox <- coxph(FinalHC3_UWNormSurv ~ TPA, data = FinalHC3_UWNorm)
+
+# MVPA 
+NUW.M1.MVPA.cox <- coxph(FinalHC3_UWNormSurv ~ MVPA_10min, data = FinalHC3_UWNorm)
+
+# LPA 
+NUW.M1.LPA.cox <- coxph(FinalHC3_UWNormSurv ~ LPA_10min, data = FinalHC3_UWNorm)
+
+# SED
+NUW.M1.SED.cox <- coxph(FinalHC3_UWNormSurv ~ ST_10min, data = FinalHC3_UWNorm)
+
+# SEDBOUT 
+NUW.M1.SEDBOUT.cox <- coxph(FinalHC3_UWNormSurv ~ SEDBOUT, data = FinalHC3_UWNorm)
+
+# model 1 (unadjusted) - overweight
+
+# TPA
+OW.M1.TPA.cox <- coxph(FinalHC3_OWSurv ~ TPA, data = FinalHC3_OW)
+
+# MVPA 
+OW.M1.MVPA.cox <- coxph(FinalHC3_OWSurv ~ MVPA_10min, data = FinalHC3_OW)
+
+# LPA 
+OW.M1.LPA.cox <- coxph(FinalHC3_OWSurv ~ LPA_10min, data = FinalHC3_OW)
+
+# SED
+OW.M1.SED.cox <- coxph(FinalHC3_OWSurv ~ ST_10min, data = FinalHC3_OW)
+
+# SEDBOUT 
+OW.M1.SEDBOUT.cox <- coxph(FinalHC3_OWSurv ~ SEDBOUT, data = FinalHC3_OW)
+
+# model 1 (unadjusted) - obese
+OB.M1.TPA.cox <- coxph(FinalHC3_OBSurv ~ TPA, data = FinalHC3_OB)
+
+# MVPA 
+OB.M1.MVPA.cox <- coxph(FinalHC3_OBSurv ~ MVPA_10min, data = FinalHC3_OB)
+
+# LPA 
+OB.M1.LPA.cox <- coxph(FinalHC3_OBSurv ~ LPA_10min, data = FinalHC3_OB)
+
+# SED
+OB.M1.SED.cox <- coxph(FinalHC3_OBSurv ~ ST_10min, data = FinalHC3_OB)
+
+# SEDBOUT 
+OB.M1.SEDBOUT.cox <- coxph(FinalHC3_OBSurv ~ SEDBOUT, data = FinalHC3_OB)
+
+#====================================
+# MODEL 2
+#====================================
+
+# model 2 - normal + underweight
+
+# TPA
+NUW.M2.TPA.cox <- coxph(FinalHC3_UWNormSurv ~ TPA + DOC_AGE_HC3 + FEMALE, data = FinalHC3_UWNorm)
+
+# MVPA 
+NUW.M2.MVPA.cox <- coxph(FinalHC3_UWNormSurv ~ MVPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_UWNorm)
+
+# LPA 
+NUW.M2.LPA.cox <- coxph(FinalHC3_UWNormSurv ~ LPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_UWNorm)
+
+# SED
+NUW.M2.SED.cox <- coxph(FinalHC3_UWNormSurv ~ ST_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_UWNorm)
+
+# SEDBOUT 
+NUW.M2.SEDBOUT.cox <- coxph(FinalHC3_UWNormSurv ~ SEDBOUT + DOC_AGE_HC3 + FEMALE, data = FinalHC3_UWNorm)
+
+# model 2 - overweight
+
+# TPA
+OW.M2.TPA.cox <- coxph(FinalHC3_OWSurv ~ TPA + DOC_AGE_HC3 + FEMALE, data = FinalHC3_OW)
+
+# MVPA 
+OW.M2.MVPA.cox <- coxph(FinalHC3_OWSurv ~ MVPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_OW)
+
+# LPA 
+OW.M2.LPA.cox <- coxph(FinalHC3_OWSurv ~ LPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_OW)
+
+# SED
+OW.M2.SED.cox <- coxph(FinalHC3_OWSurv ~ ST_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_OW)
+
+# SEDBOUT 
+OW.M2.SEDBOUT.cox <- coxph(FinalHC3_OWSurv ~ SEDBOUT + DOC_AGE_HC3 + FEMALE, data = FinalHC3_OW)
+
+# model 2 - obese
+OB.M2.TPA.cox <- coxph(FinalHC3_OBSurv ~ TPA + DOC_AGE_HC3 + FEMALE, data = FinalHC3_OB)
+
+# MVPA 
+OB.M2.MVPA.cox <- coxph(FinalHC3_OBSurv ~ MVPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_OB)
+
+# LPA 
+OB.M2.LPA.cox <- coxph(FinalHC3_OBSurv ~ LPA_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_OB)
+
+# SED
+OB.M2.SED.cox <- coxph(FinalHC3_OBSurv ~ ST_10min + DOC_AGE_HC3 + FEMALE, data = FinalHC3_OB)
+
+# SEDBOUT 
+OB.M2.SEDBOUT.cox <- coxph(FinalHC3_OBSurv ~ SEDBOUT + DOC_AGE_HC3 + FEMALE, data = FinalHC3_OB)
+
+#====================================
+# MODEL 3
+#====================================
+
+
+cov_list.4 <- c("FEMALE", "EDLEVEL09", "RETIRED3", 
+                     "URBANRURALSTATUS", "CIGSTAT3", "UNITNOW3", "MARITAL_STATUSBI",
+                      "ALT_BMI_HC3", "BP2", "HEARING_FU4", "PREV_DISEASE") 
+cov_string.4 <- paste(cov_list.4, collapse = "+")
+
+# model 3 (adjusted) - normal + underweight
+
+# TPA
+NUW.M3.TPA.form <- as.formula(paste("FinalHC3_UWNormSurv ~ TPA +", cov_string.4 ))
+NUW.M3.TPA.cox <- coxph(NUW.M3.TPA.form, data = FinalHC3_UWNorm)
+NUW.M3.TPA.cox
+
+# MVPA
+NUW.M3.MVPA.form <- as.formula(paste("FinalHC3_UWNormSurv ~ MVPA_10min +", cov_string.4 ))
+NUW.M3.MVPA.cox <- coxph(NUW.M3.MVPA.form, data = FinalHC3_UWNorm)
+
+# LPA 
+NUW.M3.LPA.form <- as.formula(paste("FinalHC3_UWNormSurv ~ LPA_10min +", cov_string.4 ))
+NUW.M3.LPA.cox <- coxph(NUW.M3.LPA.form, data = FinalHC3_UWNorm)
+
+# SED
+NUW.M3.SED.form <- as.formula(paste("FinalHC3_UWNormSurv ~ ST_10min +", cov_string.4 ))
+NUW.M3.SED.cox <- coxph(NUW.M3.SED.form, data = FinalHC3_UWNorm)
+
+# SEDBOUT 
+NUW.M3.SEDBOUT.form <- as.formula(paste("FinalHC3_UWNormSurv ~ SEDBOUT +", cov_string.4 ))
+NUW.M3.SEDBOUT.cox <- coxph(NUW.M3.SEDBOUT.form, data = FinalHC3_UWNorm)
+
+# model 3 (adjusted) - overweight
+
+# TPA
+OW.M3.TPA.form <- as.formula(paste("FinalHC3_OWSurv ~ TPA +", cov_string.4 ))
+OW.M3.TPA.cox <- coxph(OW.M3.TPA.form, data = FinalHC3_OW)
+OW.M3.TPA.cox
+
+# MVPA
+OW.M3.MVPA.form <- as.formula(paste("FinalHC3_OWSurv ~ MVPA_10min +", cov_string.4 ))
+OW.M3.MVPA.cox <- coxph(OW.M3.MVPA.form, data = FinalHC3_OW)
+
+# LPA 
+OW.M3.LPA.form <- as.formula(paste("FinalHC3_OWSurv ~ LPA_10min +", cov_string.4 ))
+OW.M3.LPA.cox <- coxph(OW.M3.LPA.form, data = FinalHC3_OW)
+
+# SED
+OW.M3.SED.form <- as.formula(paste("FinalHC3_OWSurv ~ ST_10min +", cov_string.4 ))
+OW.M3.SED.cox <- coxph(OW.M3.SED.form , data = FinalHC3_OW)
+
+# SEDBOUT 
+OW.M3.SEDBOUT.form <- as.formula(paste("FinalHC3_OWSurv ~ SEDBOUT +", cov_string.4 ))
+OW.M3.SEDBOUT.cox <- coxph(OW.M3.SEDBOUT.form, data = FinalHC3_OW)
+
+# model 3 (adjusted) - obese
+
+# TPA
+OB.M3.TPA.form <- as.formula(paste("FinalHC3_OBSurv ~ TPA +", cov_string.4 ))
+OB.M3.TPA.cox <- coxph(OB.M3.TPA.form, data = FinalHC3_OB)
+OB.M3.TPA.cox
+
+# MVPA
+OB.M3.MVPA.form <- as.formula(paste("FinalHC3_OBSurv ~ MVPA_10min +", cov_string.4 ))
+OB.M3.MVPA.cox <- coxph(OB.M3.MVPA.form, data = FinalHC3_OB)
+OB.M3.MVPA.cox
+
+# LPA 
+OB.M3.LPA.form <- as.formula(paste("FinalHC3_OBSurv ~ LPA_10min +", cov_string.4 ))
+OB.M3.LPA.cox <- coxph(OB.M3.LPA.form, data = FinalHC3_OB)
+OB.M3.LPA.cox
+
+# SED
+OB.M3.SED.form <- as.formula(paste("FinalHC3_OBSurv ~ ST_10min +", cov_string.4 ))
+OB.M3.SED.cox <- coxph(OB.M3.SED.form, data = FinalHC3_OB)
+
+# SEDBOUT 
+OB.M3.SEDBOUT.form <- as.formula(paste("FinalHC3_OBSurv ~ SEDBOUT +", cov_string.4 ))
+OB.M3.SEDBOUT.cox <- coxph(OB.M3.SEDBOUT.form, data = FinalHC3_OB)
+```
+
+```{R, Extraction loop for BMI, include = FALSE}
+Cohorts4 <- c("NUW", "OW", "OB")
+Models4 <- c("M1", "M2", "M3")
+Exp.vars4 <- c("TPA", "MVPA", "LPA", "SED", "SEDBOUT")
+
+Result.list4 <- list()
+row_counter <- 1
+
+# Automated extraction loop
+for(Cohort4 in Cohorts4) {
+  for(Model4 in Models4) {
+    for(Exp.var4 in Exp.vars4) {
+      term.name <- case_when(
+        Exp.var4 == "SED" ~ "ST_10min",
+        Exp.var4 == "MVPA" ~ "MVPA_10min",
+        Exp.var4 == "LPA" ~ "LPA_10min",
+        Exp.var4 == "TPA" ~ "TPA",
+        Exp.var4 == "SEDBOUT" ~ "SEDBOUT") 
+    
+      Object.name <- paste0(Cohort4, ".", Model4, ".", Exp.var4, ".cox")
+      
+      if(exists(Object.name)) {
+        Cox.object <- get(Object.name)
+        
+        Tidy.ext <- tidy(Cox.object, exponentiate = TRUE, conf.int = TRUE)
+        
+        Result <- Tidy.ext |> filter(term == term.name)
+        
+        if(nrow(Result) > 0) {
+          Result.list4[[row_counter]] <- tibble(
+            COHORT = Cohort4,
+            MODEL = Model4,
+            EXPOSURE = Exp.var4,
+            ESTIMATE = sprintf("%.2f (%.2f, %.2f)", Result$estimate, Result$conf.low, Result$conf.high),
+            P_VALUE = ifelse(Result$p.value < 0.001, "<.001", sub("^0", "", sprintf("%.3f", Result$p.value))),
+            IS_SIG = !is.na(Result$conf.low) & !is.na(Result$conf.high) & 
+              (round(Result$conf.low, 2) > 1 | (round(Result$conf.high, 2) < 1))
+          )
+          
+          row_counter <- row_counter + 1
+        }
+      }
+    }
+  }
+}
+
+str(Result.list4)
+
+BMI.master.df <- bind_rows(Result.list4)
+```
+
+```{R, include = FALSE}
+BMI.master.tbl <- BMI.master.df |> 
+  pivot_wider(
+    id_cols = c(COHORT, MODEL),
+    names_from = EXPOSURE,
+    values_from = c(ESTIMATE, P_VALUE, IS_SIG)) |>
+  gt(groupname_col = "COHORT") |> 
+  cols_hide(columns = starts_with("IS_SIG_"))|>
+  cols_label(
+    MODEL = "Model",
+    ESTIMATE_TPA = "HR (95% CI)", P_VALUE_TPA = "p",
+    ESTIMATE_MVPA = "HR (95% CI)", P_VALUE_MVPA = "p",
+    ESTIMATE_LPA = "HR (95% CI)",  P_VALUE_LPA = "p",
+    ESTIMATE_SED = "HR (95% CI)",   P_VALUE_SED = "p",
+    ESTIMATE_SEDBOUT = "HR (95% CI)", P_VALUE_SEDBOUT = "p",
+    ) |>
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_TPA, rows = IS_SIG_TPA)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_MVPA, rows = IS_SIG_MVPA)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_LPA, rows = IS_SIG_LPA)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_SED, rows = IS_SIG_SED)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_SEDBOUT, rows = IS_SIG_SEDBOUT)
+    ) |> 
+
+   tab_spanner(label = "TPA", columns = c(ESTIMATE_TPA, P_VALUE_TPA)) |>
+    tab_spanner(label = "MVPA", columns = c(ESTIMATE_MVPA,  P_VALUE_MVPA )) |>
+    tab_spanner(label = "LPA", columns = c(ESTIMATE_LPA,  P_VALUE_LPA)) |>
+    tab_spanner(label = "SED", columns = c(ESTIMATE_SED,  P_VALUE_SED)) |>
+    tab_spanner(label = "SED BOUT", columns = c(ESTIMATE_SEDBOUT,  P_VALUE_SEDBOUT)) |>
+  
+  tab_header(
+    title = "BMI Subgroup Analysis: Cox Regression Model Estimates of the Association between Physical Behaviour and Incident Dementia",
+    subtitle = "TPA = Total physical activity, MVPA = Moderate-to-vigorous physical activity, LPA = Light physical activity, SED = Sedentary behaviour, SEDBOUT = Sedentary bouts > 30 mins") |>
+  tab_options(table.font.size = pct(80))
+
+BMI.master.tbl
+
+```
+
+### Multiple imputation
+
+Preparing dataset
+
+```{R, include = FALSE}
+#CHANGING EOF_Y10TH COLUMN (END OF FOLLOW-UP) TO REFLECT FOLLOW-UP FOR PS WITH INCIDENT DEMENTIA OR UNKNOWN LAST FOLLOW-UP DATE: 
+# For those with dementia, change EOF_Y10TH to incident dementia date, 
+Valid.exp.HC3 <- Valid.exp.HC3 |> mutate(EOF_Y10TH = if_else(INC_DEMENTIA_ALL_NUM == 1, #condition
+                                                             INC_DEMENTIA_ALL_DATE_Y10TH, # if yes
+                                                             EOF_Y10TH)) # otherwise
+
+# For those with null EOF, assume follow-up years as halfway between survey and study completion  
+Valid.exp.HC3 <- Valid.exp.HC3 |> mutate(HC3_FOLLOW_UP = if_else(EOF_Y10TH == 0, # condition
+                                                                 (2024.2 - DOC_HC3)/ 2, # if yes
+                                                                 (EOF_Y10TH - DOC_HC3))) # otherwise
+#Checking no ps have negative follow-up
+xtabs(~I(HC3_FOLLOW_UP <= 0.0), Valid.exp.HC3)
+Valid.exp.HC3 <- Valid.exp.HC3 |> filter(HC3_FOLLOW_UP >= 0)
+xtabs(~I(HC3_FOLLOW_UP <= 0.0), Valid.exp.HC3)
+
+
+Disease_cols <- c("CA3", "DM3", "MI3", "CVA3")
+
+
+Valid.exp.HC3 <- Valid.exp.HC3 |> mutate(PREV_DISEASE = case_when(
+  if_any(all_of(Disease_cols), ~ .x == "Yes") ~ 1,
+  if_all(all_of(Disease_cols), is.na) ~ NA_real_,
+  TRUE ~ 0))
+
+Valid.exp.HC3$PREV_DISEASE <- ifelse(Valid.exp.HC3$PREV_DISEASE == 1, 1, 0)
+Valid.exp.HC3 <- Valid.exp.HC3 |> mutate(PREV_DISEASE = factor(PREV_DISEASE,
+                                                               levels = c(1,0),
+                                                               labels = c("Yes", "No")))
+
+# ==============================================================================
+# PHYSICAL BEHAVIOUR VARIABLE COLUMNS
+# ==============================================================================
+
+# Adding TPA column: counts/totalweartime 
+Valid.exp.HC3 <- Valid.exp.HC3 |> mutate(TPA = (TOTAL_COUNTS_BOUTS_HC3*100)/ TOTALWEAR_BOUTS_HC3)
+
+# Adding MVPA column: total cpm > 809/ valid days (minutes/ day)
+Valid.exp.HC3 <- Valid.exp.HC3 |> mutate(MVPA =(TOTAL_CUM_BT_MVPA_809_HC3)/ VALID_DAYS_BOUTS_HC3)
+describe(Valid.exp.HC3$MVPA)
+
+# Adding LPA column: total cpm 100 - 808/ valid days (minutes/day)
+Valid.exp.HC3 <- Valid.exp.HC3 |> mutate(LPA = TOTAL_CUM_BT_LPA_100_809_HC3/ VALID_DAYS_BOUTS_HC3)
+describe(Valid.exp.HC3$LPA)
+
+# Adding sedentary time column: total cpm < 100/ valid days (minutes/day)
+Valid.exp.HC3 <- Valid.exp.HC3 |> mutate(ST = TOTAL_CUM_BT_SED_100_HC3/ VALID_DAYS_BOUTS_HC3)
+describe(Valid.exp.HC3$ST)
+
+# Adding sedentary bouts column
+Valid.exp.HC3 <- Valid.exp.HC3 |> mutate(SEDBOUT = (TOT_BOUT_MT30_SED_100_HC3*10)/ VALID_DAYS_BOUTS_HC3)
+
+dim(Valid.exp.HC3)
+
+# ==============================================================================
+# CHECKING COVARIATE MISSINGNESS AGAIN
+# ==============================================================================
+
+# Covariates of interest
+Covs <- c( "FEMALE", 
+           "DOC_AGE_HC3", 
+           "EDLEVEL09",
+           "RETIRED3",
+           "URBANRURALSTATUS",
+           "CIGSTAT3", 
+           "UNITNOW3", 
+           "MARITAL_STATUS3", 
+           "ALT_BMI_HC3", 
+           "BP2", 
+           "HEARING_FU4",
+           "PREV_DISEASE")
+
+Valid.exp.HC3 |> select(all_of(Covs)) |> gg_miss_upset(nsets = 21) # Urban rural status has the most missingness
+# table(Valid.exp.HC3$URBANRURALSTATUS, useNA = "always") # missing = 904 (25% of participants)
+# table(Valid.exp.HC3$BP2, useNA = "always") 
+
+# Checked all covariates, most missing for less than 1% of participants
+
+# ==============================================================================
+# KEEPING COLUMNS OF INTEREST
+# ==============================================================================
+
+Imput_HC3 <- Valid.exp.HC3 |> select(all_of(Covs),
+                                     RELEASEID,
+                                     INC_DEMENTIA_ALL_NUM,
+                                     INC_DEMENTIA_ALL_DATE_Y10TH,
+                                     HC3_FOLLOW_UP,
+                                     TPA,
+                                     MVPA,
+                                     LPA,
+                                     ST,
+                                     SEDBOUT)
+
+dim(Imput_HC3)
+xtabs(~ INC_DEMENTIA_ALL_NUM, Imput_HC3)
+
+# ==============================================================================
+# NELSON AALEN ESTIMATOR
+# ==============================================================================
+
+Imput_HC3$HC3_FOLLOW_UP <- round(as.numeric(Imput_HC3$HC3_FOLLOW_UP), 3) # rounded to 3dp to avoid floating point error (unintended rounding mistake)
+Imput_HC3$H0 <- nelsonaalen(Imput_HC3, timevar = "HC3_FOLLOW_UP", statusvar = "INC_DEMENTIA_ALL_NUM")
+
+NAE.fit <- survfit(Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ 1,
+                   data = Imput_HC3,
+                   type = "fleming-harrington") # calculate NA directly rather than doing it backwards from survivor function
+
+Cumhaz.plot <- plot(NAE.fit,
+                    fun = "cumhaz",
+                    xlab = "Follow-up time (years)",
+                    ylab = "Cumulative hazard",
+                    main = "Nelson-Aalen Baseline Hazard Estimator",
+                    col = "coral")
+
+# ==============================================================================
+# IMPUTATION TRIAL
+# ==============================================================================
+
+# Removing character incident dementia column to avoid redundancy
+colnames(Imput_HC3)
+Trialimput <- mice(Imput_HC3, maxit = 0, seed = 123) # setting seed for reproducibility
+Trialimput$loggedEvents
+meth <- Trialimput$method
+pred <- Trialimput$predictorMatrix
+
+# ==============================================================================
+# Adjusting predictor matrix
+# ==============================================================================
+
+# 'Low' missingess covariates will be imputed parametrically whereas 'high'epide missingness using rf
+# Have to decide what can't be used as predictor/ what must be imputed
+# Do not use raw time, incident dementia date or participant id to predict
+pred[, "HC3_FOLLOW_UP"] <- 0
+pred[, "INC_DEMENTIA_ALL_DATE_Y10TH"] <- 0
+pred["INC_DEMENTIA_ALL_DATE_Y10TH", ] <- 0
+pred[, "RELEASEID"] <- 0
+pred["RELEASEID", ] <- 0
+pred[, "INC_DEMENTIA_ALL_NUM"] <- 1  # Use event status to predict
+pred[, "H0"] <- 1                    # Use Nelson-Aalen hazard to predict
+diag(pred) <- 0 # diagonals in matrix must be 0
+pred["INC_DEMENTIA_ALL_NUM", "H0"] <- 0
+pred["H0", "INC_DEMENTIA_ALL_NUM"] <- 0
+
+# ==============================================================================
+# Assigning methods
+# ==============================================================================
+meth["URBANRURALSTATUS"] <- "rf"
+meth["BP2"] <- "logreg"
+meth["UNITNOW3"] <- "rf"
+meth["HEARING_FU4"] <- "logreg"
+meth["RETIRED3"] <- "polyreg"
+meth["MARITAL_STATUS3"] <- "polyreg"
+meth["CIGSTAT3"] <- "polyreg"
+meth["ALT_BMI_HC3"] <- "pmm"
+meth["PREV_DISEASE"] <- "rf"
+meth["EDLEVEL09"] <- "polyreg"
+# Protecting outcomes and IDs
+meth["HC3_FOLLOW_UP"] <- ""
+meth["INC_DEMENTIA_ALL_NUM"] <- ""
+meth["H0"] <- ""
+meth["RELEASEID"] <- ""
+
+# ==============================================================================
+# Trial imputation
+# ==============================================================================
+Trialimput2 <- mice(Imput_HC3, maxit = 0, seed = 1234)
+Trialimput2$loggedEvents
+
+# ==============================================================================
+# Real imputation
+# ==============================================================================
+
+FinalimputHC3 <- mice(Imput_HC3, m = 27, maxit = 10,
+                      method = meth , predictorMatrix = pred, seed = 2345)
+plot(FinalimputHC3)
+
+# ==============================================================================
+# ADDING INCREMENTAL PHYSICAL BEHAVIOUR
+# ==============================================================================
+
+Long_imput <- complete(FinalimputHC3, action = "long", include = TRUE)
+Long_imput <- Long_imput |> mutate(MVPA_10min = MVPA/10,
+                                   LPA_10min = LPA/10,
+                                   ST_10min = ST/10)
+FinalImputHC3 <- as.mids(Long_imput)
+```
+
+Extraction function
+
+```{R, include = FALSE}
+# ==============================================================================
+# CREATING FUNCTION
+# ==============================================================================
+# ==============================================================================
+#  MANUAL EXTRACTION FUNCTION
+# ==============================================================================
+
+extract_cox_results <- function(pooled_model, model_label, exp_code, row_keyword) {
+  sum_table <- summary(pooled_model)
+  exposure_row <- sum_table[grepl(row_keyword, sum_table$term, fixed = TRUE), ]
+  if(nrow(exposure_row) == 0) { exposure_row <- sum_table[1, ] }
+  
+
+  beta <- exposure_row$estimate
+  se   <- exposure_row$std.error
+  hr       <- exp(beta)
+  ci_lower <- exp(beta - (1.96 * se))
+  ci_upper <- exp(beta + (1.96 * se))
+  raw_p <- exposure_row$p.value
+  
+  tibble(
+    MODEL = model_label,
+    EXPOSURE = exp_code,
+    ESTIMATE = sprintf("%.2f (%.2f, %.2f)", hr, ci_lower, ci_upper),
+    P_VALUE = ifelse(raw_p <0.001, "<.001", sub("^0", "", sprintf("%.3f", raw_p))),
+    IS_SIG = !is.na(ci_lower) & !is.na(ci_upper) &
+      (round(ci_lower, 2) > 1 | round(ci_upper, 2) < 1)
+  )
+}
+ 
+# ==============================================================================
+# 1. RUN COX MODELS (Using FinalImputHC3)
+# ==============================================================================
+
+# model 1
+m1_tpa        <- pool(with(FinalImputHC3, coxph(Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ TPA)))
+m1_mvpa10     <- pool(with(FinalImputHC3, coxph(Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ MVPA_10min)))
+m1_lpa10      <- pool(with(FinalImputHC3, coxph(Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ LPA_10min)))
+m1_st10       <- pool(with(FinalImputHC3, coxph(Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ ST_10min)))
+m1_sedbout    <- pool(with(FinalImputHC3, coxph(Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ SEDBOUT)))
+
+# model 2
+m2_tpa   <- pool(with(FinalImputHC3, coxph(Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ TPA + DOC_AGE_HC3 + FEMALE)))
+m2_mvpa  <- pool(with(FinalImputHC3, coxph(Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ MVPA_10min + DOC_AGE_HC3 + FEMALE)))
+m2_lpa   <- pool(with(FinalImputHC3, coxph(Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ LPA_10min + DOC_AGE_HC3 + FEMALE)))
+m2_st    <- pool(with(FinalImputHC3, coxph(Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ ST_10min + DOC_AGE_HC3 + FEMALE)))
+m2_sbout <- pool(with(FinalImputHC3, coxph(Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ SEDBOUT + DOC_AGE_HC3 + FEMALE)))
+
+# model 3
+cov_string <- paste(Covs, collapse = " + ")
+m3_tpa   <- pool(with(FinalImputHC3, coxph(as.formula(paste("Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ TPA +", cov_string)))))
+m3_mvpa  <- pool(with(FinalImputHC3, coxph(as.formula(paste("Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ MVPA_10min +", cov_string)))))
+m3_lpa   <- pool(with(FinalImputHC3, coxph(as.formula(paste("Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ LPA_10min +", cov_string)))))
+m3_st    <- pool(with(FinalImputHC3, coxph(as.formula(paste("Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ ST_10min +", cov_string)))))
+m3_sbout <- pool(with(FinalImputHC3, coxph(as.formula(paste("Surv(HC3_FOLLOW_UP, INC_DEMENTIA_ALL_NUM) ~ SEDBOUT +", cov_string)))))
+```
+
+```{R, include = FALSE}
+# ==============================================================================
+# 2. COMPILE ALL POOLED MODEL RESULTS INTO ONE TABLE
+# ==============================================================================
+Imput.master.df <- bind_rows(
+# model 1
+  extract_cox_results(m1_tpa,   "M1", "TPA", "TPA"),
+  extract_cox_results(m1_mvpa10,  "M1", "MVPA", "MVPA_10min"),
+  extract_cox_results(m1_lpa10,   "M1", "LPA", "LPA_10min"),
+  extract_cox_results(m1_st10,    "M1", "SED", "ST_10min"),
+  extract_cox_results(m1_sedbout, "M1", "SEDBOUT", "SEDBOUT"),
+
+# model 2
+  extract_cox_results(m2_tpa,   "M2", "TPA", "TPA"),
+  extract_cox_results(m2_mvpa,  "M2", "MVPA", "MVPA_10min"),
+  extract_cox_results(m2_lpa,   "M2", "LPA", "LPA_10min"),
+  extract_cox_results(m2_st,    "M2", "SED", "ST_10min"),
+  extract_cox_results(m2_sbout, "M2", "SEDBOUT", "SEDBOUT"),
+
+# model 3
+  extract_cox_results(m3_tpa,   "M3", "TPA", "TPA"),
+  extract_cox_results(m3_mvpa,  "M3", "MVPA", "MVPA_10min"),
+  extract_cox_results(m3_lpa,   "M3", "LPA", "LPA_10min"),
+  extract_cox_results(m3_st,    "M3", "SED", "ST_10min"),
+  extract_cox_results(m3_sbout, "M3", "SEDBOUT", "SEDBOUT")
+)
+```
+
+Multiple Imputation Table
+
+```{R}
+Imput.master.tbl <- Imput.master.df |> 
+  pivot_wider(
+    id_cols = MODEL,
+    names_from = EXPOSURE,
+    values_from = c(ESTIMATE, P_VALUE, IS_SIG)) |>
+  gt() |> 
+  cols_hide(columns = starts_with("IS_SIG_"))|>
+  cols_label(
+    MODEL = "Model",
+    ESTIMATE_TPA = "HR (95% CI)", P_VALUE_TPA = "p",
+    ESTIMATE_MVPA = "HR (95% CI)", P_VALUE_MVPA = "p",
+    ESTIMATE_LPA = "HR (95% CI)",  P_VALUE_LPA = "p",
+    ESTIMATE_SED = "HR (95% CI)",   P_VALUE_SED = "p",
+    ESTIMATE_SEDBOUT = "HR (95% CI)", P_VALUE_SEDBOUT = "p",
+    ) |>
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_TPA, rows = IS_SIG_TPA)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_MVPA, rows = IS_SIG_MVPA)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_LPA, rows = IS_SIG_LPA)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_SED, rows = IS_SIG_SED)
+    ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(columns = ESTIMATE_SEDBOUT, rows = IS_SIG_SEDBOUT)
+    ) |> 
+
+   tab_spanner(label = "TPA", columns = c(ESTIMATE_TPA, P_VALUE_TPA)) |>
+    tab_spanner(label = "MVPA", columns = c(ESTIMATE_MVPA,  P_VALUE_MVPA )) |>
+    tab_spanner(label = "LPA", columns = c(ESTIMATE_LPA,  P_VALUE_LPA)) |>
+    tab_spanner(label = "SED", columns = c(ESTIMATE_SED,  P_VALUE_SED)) |>
+    tab_spanner(label = "SED BOUT", columns = c(ESTIMATE_SEDBOUT,  P_VALUE_SEDBOUT)) |>
+  
+  tab_header(
+    title = "Multiple Imputation Analysis: Cox Regression Model Estimates of the Association between Physical Behaviour and Incident Dementia",
+    subtitle = "TPA = Total physical activity, MVPA = Moderate-to-vigorous physical activity, LPA = Light physical activity, SED = Sedentary behaviour, SEDBOUT = Sedentary bouts > 30 mins") |>
+  tab_options(table.font.size = pct(80))
+
+Imput.master.tbl
+
+```
+
+Multiple Imputation Table
+
+```{R}
+# 1. Double check your master table column names match exactly what was merged
+Clean_Table_Data <- Master_Cox_Table |> 
+  rename(
+    `Physical Behaviour (Increment)` = Exposure,
+    HR_un  = HR_unadj,  CI_un  = CI_unadj,  P_un  = P_value_unadj,
+    HR_min = HR_M2, CI_min = CI_M2, P_min = P_value_M2,
+    HR_ful = HR_M3, CI_ful = CI_M3,P_ful = P_value_M3
+  )
+
+# 2. Build the exact publication layout using gt
+Clean_Table_Data |> 
+  gt() |> 
+  # Set up the spanned multi-column headers
+  tab_spanner(label = "Unadjusted",          columns = c(HR_un, CI_un, P_un)) |> 
+  tab_spanner(label = "Minimally Adjusted",   columns = c(HR_min, CI_min, P_min)) |> 
+  tab_spanner(label = "Fully Adjusted",       columns = c(HR_ful, CI_ful, P_ful)) |> 
+  
+  # Provide clean sub-labels for each column block
+  cols_label(
+    HR_un  = "HR", CI_un  = "95% CI", P_un  = "p-value",
+    HR_min = "HR", CI_min = "95% CI", P_min = "p-value",
+    HR_ful = "HR", CI_ful = "95% CI", P_ful = "p-value"
+  ) |> 
+  
+  cols_align(align = "left", columns = `Physical Behaviour (Increment)`) |> 
+  cols_align(align = "center", columns = c(HR_un, CI_un, P_un, HR_min, CI_min, P_min, HR_ful, CI_ful, P_ful)) |> 
+  
+  tab_footnote(
+    footnote = "Abbreviations: CI = Confidence Interval, HR = Hazard Ratio"
+  ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(
+      columns = P_un,
+      rows = grepl("<", P_un) | as.numeric(P_un) < 0.05
+    )
+  ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(
+      columns = P_min,
+      rows = grepl("<", P_min) | as.numeric(P_min) < 0.05
+    )
+  ) |> 
+  tab_style(
+    style = cell_text(weight = "bold"),
+    locations = cells_body(
+      columns = P_ful,
+      rows = grepl("<", P_ful) | as.numeric(P_ful) < 0.05
+    )
+  ) |> 
+  tab_options(
+    table.border.top.color = "black",
+    table.border.bottom.color = "black",
+    heading.border.bottom.color = "black",
+    column_labels.border.bottom.color = "black")
+```
